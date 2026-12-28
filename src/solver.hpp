@@ -154,6 +154,7 @@ public:
     Analysis run(const Board&, Side, std::span<const Board>, const Options&, Limits, const Reporter&,
                  Previous* = nullptr);
 private:
+    friend class Session; // src/tsume: the JSON lines front end
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

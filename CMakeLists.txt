@@ -35,6 +35,8 @@ if(WIN32)
     endif()
 endif()
 
+include(src/tsume/batch.cmake) # toki-batch
+
 include(CTest)
 if(BUILD_TESTING)
     find_package(Python3 COMPONENTS Interpreter QUIET)

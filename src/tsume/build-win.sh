@@ -1,0 +1,24 @@
+#!/bin/bash
+# Build with llvm-mingw when CMake is not available. Usage: src/tsume/build-win.sh NAME [extra compiler flags]
+# Output: build/NAME/toki.exe and build/NAME/toki-batch.exe. "-UNDEBUG" as an extra flag turns the assertions on.
+set -eu
+NAME=${1:?name}; shift
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+export PATH="${LLVM_MINGW:-/c/tsume-data/toolchains/llvm-mingw-20261117/llvm-mingw-20261117-ucrt-x86_64/bin}:$PATH"
+cd "$ROOT"
+OUT="build/$NAME"
+mkdir -p "$OUT/obj"
+ID=${TOKI_ENGINE_ID:-$(git describe --always --dirty --abbrev=8)}
+# board.hpp uses std::abs without <cstdlib>, which libc++ does not forgive.
+FLAGS="-std=c++20 -include cstdlib -O3 -DNDEBUG -mavx2 -mbmi2 -Wall -Wextra $*"
+rm -f "$OUT"/*.exe "$OUT"/obj/*.o
+compile() { clang++ $FLAGS "${@:2}" -c "$1" -o "$OUT/obj/$(basename "$1" .cpp).o"; }
+export -f compile; export FLAGS OUT ID
+ls src/*.cpp src/tsume/*.cpp | xargs -P "${JOBS:-6}" -I{} bash -c '
+    case {} in src/usi.cpp) compile {} -DTOKI_CP932;;
+               src/tsume/batch.cpp) compile {} "-DTOKI_ENGINE_ID=\"$ID\"";; *) compile {};; esac'
+CORE=$(ls "$OUT"/obj/*.o | grep -v -E '/(usi|batch|session)\.o$')
+LINK="-static -Wl,--stack,33554432"
+clang++ $LINK -o "$OUT/toki.exe" "$OUT/obj/usi.o" $CORE
+clang++ $LINK -o "$OUT/toki-batch.exe" "$OUT/obj/batch.o" "$OUT/obj/session.o" $CORE
+ls -l "$OUT"/*.exe

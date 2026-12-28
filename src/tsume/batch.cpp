@@ -1,0 +1,460 @@
+// toki-batch: one JSON question per line, one JSON answer per line, in the
+// order of the questions. The fields are those of the tsume-batch mode of
+// TSUME's KomoringHeights fork. See README.md in this directory.
+#include "json.hpp"
+#include "session.hpp"
+#include <algorithm>
+#include <chrono>
+#include <exception>
+#include <fstream>
+#include <iostream>
+#include <sstream>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#else
+#include <pthread.h>
+#endif
+#ifndef TOKI_ENGINE_ID
+#define TOKI_ENGINE_ID "unknown"
+#endif
+
+namespace {
+using namespace tsume;
+using std::string;
+using std::to_string;
+
+struct Refused : std::runtime_error { using std::runtime_error::runtime_error; };
+
+struct Question {
+    string id = "null", sfen;
+    std::vector<string> moves;
+    Ask ask;
+    bool multipv = false, list_moves = false;
+};
+
+RuleF rule_of(const string& name) {
+    if (name=="none" || name=="0") return RuleF::None;
+    if (name=="toki") return RuleF::Toki;
+    throw Refused("rulef "+name+" is not supported (\"none\" or \"toki\")");
+}
+const char* name(RuleF r) { return r==RuleF::None ? "none" : "toki"; }
+
+// Read every field of a line, or refuse the question. Nothing is ignored.
+void parse(const string& text, Question& q) {
+    std::map<string,json::Value> fields;
+    const bool good = json::Parser(text).object(fields);
+    using Type = json::Value::Type;
+    // Echo the id of a question refused for any other reason.
+    if (auto it = fields.find("id"); it!=fields.end() && it->second.type!=Type::Strings)
+        q.id = it->second.dump();
+    if (!good) throw Refused("bad json");
+    for (const auto& [key,v] : fields) {
+        auto bad = [&, &key=key](const char* wanted) { return Refused("bad "+key+" ("+wanted+")"); };
+        auto flag = [&, &v=v] {
+            if (v.type==Type::Bool) return v.flag;
+            throw bad("true or false");
+        };
+        auto number = [&, &v=v] {
+            if (auto n = v.integer()) return *n;
+            throw bad("a non-negative integer");
+        };
+        auto unsupported = [&, &key=key](const string& what) { return Refused(key+" "+what+" is not supported"); };
+        if (key=="id") {
+            if (v.type==Type::Strings) throw bad("string, number, true, false or null");
+        } else if (key=="sfen") {
+            if (v.type!=Type::String) throw bad("a string");
+            q.sfen = v.text;
+        } else if (key=="moves") {
+            if (v.type!=Type::Strings) throw bad("an array of strings");
+            q.moves = v.items;
+        } else if (key=="nodes") q.ask.nodes = number();
+        else if (key=="maxlen") {
+            auto n = number();
+            if (n>=std::uint64_t(MaxPly)) throw bad("below 4096");
+            q.ask.maxlen = int(n);
+        } else if (key=="rulef") {
+            if (v.type!=Type::String && v.type!=Type::Number) throw bad("\"none\" or \"toki\"");
+            q.ask.rule = rule_of(v.text);
+        } else if (key=="post") {
+            if (v.type!=Type::String) throw bad("\"None\" or \"MinLength\"");
+            if (v.text!="None" && v.text!="MinLength") throw unsupported(v.text);
+            q.ask.shortest = v.text=="MinLength";
+        } else if (key=="multipv") {
+            if (v.type!=Type::String || v.text!="all") throw unsupported("other than \"all\"");
+            q.multipv = true;
+        } else if (key=="listMoves") q.list_moves = flag();
+        else if (key=="keepTable") q.ask.keep = flag();
+        else if (key=="graph") {
+            if (flag()) throw unsupported("true");
+        } else if (key=="ufz") {
+            // Only the real rule, under which mate by a pawn drop is illegal.
+            if (!(v.type==Type::Bool && !v.flag) && !(v.type==Type::String && v.text=="forbid"))
+                throw unsupported("other than \"forbid\"");
+        } else throw Refused("unknown field "+key);
+    }
+    if (!fields.count("sfen")) throw Refused("no sfen");
+}
+
+// The engine's attacker is always black. A position whose attacker is
+// white is turned by 180 degrees with the colours exchanged.
+string turned(const string& sfen) {
+    std::istringstream in(sfen);
+    string rows, side, hands, rest;
+    in >> rows >> side >> hands;
+    std::getline(in,rest);
+    auto swap_case = [](string s) {
+        for (char& c : s) {
+            if (c>='a' && c<='z') c = char(c-32);
+            else if (c>='A' && c<='Z') c = char(c+32);
+        }
+        return s;
+    };
+    string back;
+    for (auto i=rows.size(); i--;) {
+        const bool promoted = i && rows[i-1]=='+' && rows[i]!='+';
+        if (promoted) back += '+';
+        back += rows[i];
+        i -= promoted;
+    }
+    return swap_case(back)+(side=="b" ? " w " : side=="w" ? " b " : " "+side+" ")+swap_case(hands)+rest;
+}
+
+string turned_move(string usi) {
+    for (std::size_t i=0; i<usi.size() && i<4; ++i) {
+        char& c = usi[i];
+        if (c>='1' && c<='9') c = char('1'+'9'-c);
+        else if (c>='a' && c<='i') c = char('a'+'i'-c);
+    }
+    return usi;
+}
+
+// Hands in the order of the USI protocol, black first.
+string hand_text(Hand h, bool black) {
+    string s;
+    for (int p : {Rook,Bishop,Gold,Silver,Knight,Lance,Pawn}) {
+        int n = number(h,p);
+        if (!n) continue;
+        if (n>1) s += to_string(n);
+        s += black ? piece_name(p) : char(piece_name(p)+32);
+    }
+    return s;
+}
+
+string sfen_text(const Board& b, Side turn, int ply) {
+    string s;
+    for (int y=0; y<9; ++y) {
+        if (y) s += '/';
+        int empty = 0;
+        for (int x=8; x>=0; --x) {
+            const int c = b.cell[square(x,y)];
+            if (!c) { ++empty; continue; }
+            if (empty) s += to_string(std::exchange(empty,0));
+            const int p = kind(c);
+            if (p>King) s += '+';
+            s += (c>>4)==Attack ? piece_name(p) : char(piece_name(p)+32);
+        }
+        if (empty) s += to_string(empty);
+    }
+    const string hands = hand_text(b.hand[Attack],true)+hand_text(b.hand[Defend],false);
+    return s+(turn==Attack ? " b " : " w ")+(hands.empty() ? "-" : hands)+" "+to_string(ply);
+}
+
+struct Root {
+    Board board;        // the attacker is black here
+    Side turn = Attack; // Defend: the position after a check
+    bool flipped = false;
+    string sfen;        // as asked, after the moves
+
+    string usi(Move m) const { return flipped ? turned_move(m.usi()) : m.usi(); }
+
+    explicit Root(const Question& q) {
+        std::istringstream in(q.sfen);
+        string rows, side, hands, count;
+        if (!(in >> rows >> side >> hands) || (side!="b" && side!="w")) throw Refused("bad sfen");
+        // Board::parse needs the king of the second player.
+        flipped = rows.find('k')==rows.npos;
+        try {
+            board = Board::parse(flipped ? turned(q.sfen) : q.sfen);
+            turn = (side=="b")!=flipped ? Attack : Defend;
+            board.validate(turn,false);
+        } catch (const std::invalid_argument& ex) {
+            throw Refused(string("bad sfen: ")+ex.what());
+        }
+        int ply = in >> count ? std::stoi(count) : 1;
+        for (const auto& m : q.moves) {
+            try {
+                board.play(turn,board.parse_move(turn,flipped ? turned_move(m) : m));
+            } catch (const std::invalid_argument&) {
+                throw Refused("illegal move "+m);
+            }
+            turn = other(turn);
+            ++ply;
+        }
+        string text = sfen_text(board,turn,ply);
+        sfen = flipped ? turned(text) : text;
+        if (flipped) reorder();
+        // Who attacks, as KomoringHeights reads it: the side to move,
+        // unless it is in check or there is no king to be mated.
+        const Side them = other(turn);
+        const bool attacks = board.king[turn]==None ||
+                             (board.king[them]!=None && !board.checkers(turn));
+        const Side attacker = attacks ? turn : them;
+        if (attacker==Defend) {
+            board = Board::parse(turned(text));
+            turn = other(turn);
+            flipped = !flipped;
+        }
+        board.search_ply = 0;
+    }
+private:
+    // turned() leaves white's hand first.
+    void reorder() {
+        std::istringstream in(sfen);
+        string rows, side, hands, ply, black, white, digits;
+        in >> rows >> side >> hands >> ply;
+        for (char c : hands) {
+            if (c>='0' && c<='9') { digits += c; continue; }
+            (c>='a' ? white : black) += digits+c;
+            digits.clear();
+        }
+        sfen = rows+" "+side+" "+black+white+" "+ply;
+    }
+};
+
+// Everything known about one mate, seen from the root of the question.
+struct Ending { string hand; bool pawn_drop = false; };
+Ending ending_of(const Root& root, const std::vector<Move>& pv) {
+    Board b = root.board;
+    Side turn = root.turn;
+    for (Move m : pv) { b.play(turn,m); turn = other(turn); }
+    auto hand = hand_text(b.hand[Attack],!root.flipped);
+    return {hand.empty() ? "-" : hand, !pv.empty() && pv.back().is_drop() && pv.back().before==Pawn};
+}
+
+const char* text(bool value) { return value ? "true" : "false"; }
+
+template<class List, class Text>
+string array(const List& list, Text&& item) {
+    string s = "[";
+    for (const auto& x : list) {
+        if (s.size()>1) s += ',';
+        s += item(x);
+    }
+    return s+"]";
+}
+
+string why(const Reply& r) {
+    string s;
+    if (r.verdict==Reply::Unknown) s += ",\"reason\":"+json::quote(r.reason);
+    if (!r.line_reason.empty()) s += ",\"lineReason\":"+json::quote(r.line_reason);
+    if (r.reason=="depth") s += ",\"depthCutoff\":true";
+    return s;
+}
+
+std::vector<string> sorted_moves(const Root& root) {
+    MoveList list;
+    root.board.generate(root.turn,list);
+    std::vector<string> names;
+    for (Move m : list) names.push_back(root.usi(m));
+    std::sort(names.begin(),names.end());
+    return names;
+}
+
+string common(const Question& q, const Root& root) {
+    string s = ",\"rootOr\":"+string(text(root.turn==Attack))+",\"rootSfen\":"+json::quote(root.sfen);
+    if (q.ask.maxlen>=0) s += ",\"maxlen\":"+to_string(q.ask.maxlen);
+    if (q.list_moves) s += ",\"rootMoves\":"+array(sorted_moves(root),json::quote);
+    return s;
+}
+
+string single(Session& session, const Question& q, const Root& root) {
+    const Reply r = session.ask(root.board,root.turn,q.ask);
+    static constexpr const char* verdicts[] = {"mate","nomate","notWithin","unknown","error"};
+    static constexpr const char* states[] = {"proven","disproven","disproven","unknown","unknown"};
+    string s = ",\"verdict\":\""+string(verdicts[r.verdict])+"\"";
+    if (r.verdict==Reply::Error)
+        return s+",\"error\":"+json::quote(r.reason)+",\"nodes\":"+to_string(r.nodes)+common(q,root);
+    s += ",\"state\":\""+string(states[r.verdict])+"\",\"nodes\":"+to_string(r.nodes)+common(q,root);
+    if (r.verdict==Reply::Mate) {
+        if (r.complete) s += ",\"mateLen\":"+to_string(r.pv.size());
+        s += ",\"pvComplete\":"+string(text(r.complete));
+        s += ",\"pv\":"+array(r.pv,[&](Move m) { return json::quote(root.usi(m)); });
+        s += ",\"mateLenMinimal\":"+string(text(r.minimal));
+    }
+    s += why(r);
+    if (q.ask.keep) s += ",\"tableKept\":"+string(text(r.kept));
+    return s;
+}
+
+// Every check of the root as a question of its own on the position after
+// it, in the byte order of the USI text.
+string listing(Session& session, const Question& q, const Root& root) {
+    if (root.turn!=Attack) throw Refused("multipv needs the attacker to move at the root");
+    if (q.ask.maxlen==0) throw Refused("maxlen with multipv counts the check: at least 1");
+    MoveList list;
+    root.board.generate(Attack,list);
+    std::vector<std::pair<string,Move>> checks;
+    for (Move m : list) checks.emplace_back(root.usi(m),m);
+    std::sort(checks.begin(),checks.end(),[](auto& a, auto& b) { return a.first<b.first; });
+    Ask ask = q.ask;
+    if (ask.maxlen>0) --ask.maxlen;
+    std::uint64_t nodes = 0;
+    struct Entry { string move; Move code; Reply reply; };
+    std::vector<Entry> mates, refuted, unknown, errors;
+    for (auto& [usi,m] : checks) {
+        Board child = root.board;
+        child.play(Attack,m);
+        child.search_ply = 0;
+        auto r = session.ask(child,Defend,ask);
+        nodes += r.nodes;
+        auto& to = r.verdict==Reply::Mate ? mates : r.verdict==Reply::Unknown ? unknown :
+                   r.verdict==Reply::Error ? errors : refuted;
+        to.push_back({usi,m,std::move(r)});
+    }
+    const bool bounded = q.ask.maxlen>0;
+    string s = ",\"verdict\":\"";
+    s += !mates.empty() ? "mate" : !unknown.empty() || !errors.empty() ? "unknown" :
+         bounded ? "notWithin" : "nomate";
+    s += "\",\"multipv\":\"all\""+common(q,root)+",\"checks\":"+to_string(checks.size())+
+         ",\"stop\":\"all\",\"nodes\":"+to_string(nodes);
+    s += ",\"mates\":"+array(mates,[&](const Entry& e) {
+        const auto& r = e.reply;
+        std::vector<Move> pv{e.code};
+        pv.insert(pv.end(),r.pv.begin(),r.pv.end());
+        string t = "{\"move\":"+json::quote(e.move);
+        if (r.complete) t += ",\"mateLen\":"+to_string(pv.size());
+        t += ",\"lenMinimal\":"+string(text(r.minimal))+",\"pvComplete\":"+text(r.complete);
+        t += ",\"pv\":"+array(pv,[&](Move m) { return json::quote(root.usi(m)); });
+        if (r.complete) {
+            const auto end = ending_of(root,pv);
+            t += ",\"hand\":"+json::quote(end.hand)+",\"komaAmari\":"+text(end.hand!="-")+
+                 ",\"endsPawnDrop\":"+text(end.pawn_drop);
+        }
+        const string twin = e.move.back()=='+' ? e.move.substr(0,e.move.size()-1) : e.move+"+";
+        for (const auto& x : mates)
+            if (x.move==twin) t += ",\"twin\":"+json::quote(twin);
+        return t+",\"nodes\":"+to_string(r.nodes)+why(r)+"}";
+    });
+    auto brief = [&](const Entry& e) {
+        return "{\"move\":"+json::quote(e.move)+",\"nodes\":"+to_string(e.reply.nodes)+why(e.reply)+"}";
+    };
+    s += ",\"refuted\":"+(bounded ? "[]" : array(refuted,brief));
+    if (bounded) s += ",\"notWithin\":"+array(refuted,brief);
+    s += ",\"unknown\":"+array(unknown,brief)+",\"unsearched\":[]";
+    s += ",\"errors\":"+array(errors,[&](const Entry& e) {
+        return "{\"move\":"+json::quote(e.move)+",\"error\":"+json::quote(e.reply.reason)+"}";
+    });
+    return s;
+}
+
+struct Settings {
+    int hash = 256;
+    Question defaults;
+    string in, out;
+};
+
+// "toki-batch hash=.. nodes=.." as separate words, or, as a USI engine is
+// started for one command, "tsume-batch hash=.." "," "quit".
+Settings settings(int argc, char** argv) {
+    Settings s;
+    string all;
+    for (int i=1; i<argc && string(argv[i])!=","; ++i) all += string(argv[i])+" ";
+    std::istringstream in(all);
+    string word;
+    for (bool first=true; in >> word; first=false) {
+        if (first && (word=="toki-batch" || word=="tsume-batch")) continue;
+        const auto eq = word.find('=');
+        const auto key = word.substr(0,eq), value = eq==word.npos ? "" : word.substr(eq+1);
+        auto number = [&](std::uint64_t low, std::uint64_t high) {
+            auto n = json::Value{json::Value::Number,false,value,{}}.integer();
+            if (!n || *n<low || *n>high) throw Refused("bad argument "+word);
+            return *n;
+        };
+        if (key=="hash") s.hash = int(number(1,MaxHashMiB));
+        else if (key=="nodes") s.defaults.ask.nodes = number(0,UINT64_MAX);
+        else if (key=="rulef") s.defaults.ask.rule = rule_of(value);
+        else if (key=="threads") number(1,1);
+        else if (key=="in" && !value.empty()) s.in = value;
+        else if (key=="out" && !value.empty()) s.out = value;
+        else throw Refused("bad argument "+word);
+    }
+    return s;
+}
+
+int run(const Settings& s) {
+    std::ifstream file;
+    std::ofstream target;
+    if (!s.in.empty() && (file.open(s.in,std::ios::binary), !file)) throw Refused("cannot open "+s.in);
+    if (!s.out.empty() && (target.open(s.out,std::ios::binary), !target)) throw Refused("cannot open "+s.out);
+    std::istream& in = s.in.empty() ? std::cin : file;
+    std::ostream& out = s.out.empty() ? std::cout : target;
+    Session session(s.hash);
+    string line;
+    while (std::getline(in,line)) {
+        if (!line.empty() && line.back()=='\r') line.pop_back();
+        if (line=="end") break;
+        if (line.find_first_not_of(" \t")==line.npos) continue;
+        Question q = s.defaults;
+        const auto start = std::chrono::steady_clock::now();
+        string body;
+        // One bad question must not cost the answers to the others.
+        try {
+            parse(line,q);
+            const Root root(q);
+            body = q.multipv ? listing(session,q,root) : single(session,q,root);
+        } catch (const std::exception& ex) {
+            body = ",\"verdict\":\"error\",\"error\":"+json::quote(ex.what());
+        }
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now()-start).count();
+        out << "{\"id\":" << q.id << body << ",\"engine\":\"toki\",\"engineId\":" << json::quote(TOKI_ENGINE_ID)
+            << ",\"ruleF\":\"" << name(q.ask.rule) << "\",\"ms\":" << ms << "}\n" << std::flush;
+        if (!out) return 1;
+    }
+    return 0;
+}
+
+int guarded(const Settings& s) {
+    try {
+        return run(s);
+    } catch (const std::exception& ex) {
+        std::cerr << "error: " << ex.what() << '\n';
+        return 2;
+    }
+}
+}  // namespace
+
+int main(int argc, char** argv) {
+    std::ios::sync_with_stdio(false);
+    std::cin.tie(nullptr);
+    Settings s;
+    try {
+        s = settings(argc,argv);
+    } catch (const std::exception& ex) {
+        std::cerr << "error: " << ex.what() << '\n';
+        return 2;
+    }
+#ifdef _WIN32
+    _setmode(_fileno(stdin),_O_BINARY);
+    _setmode(_fileno(stdout),_O_BINARY);
+    // The linker reserves 32 MiB of stack for the main thread.
+    return guarded(s);
+#else
+    // As in usi.cpp: the default stack may be too small for long mates.
+    struct Job { const Settings& s; int code; } job{s,2};
+    pthread_t thread;
+    pthread_attr_t attr;
+    if (pthread_attr_init(&attr) || pthread_attr_setstacksize(&attr,32u*1024*1024) ||
+        pthread_create(&thread,&attr,[](void* p) -> void* {
+            auto& job = *static_cast<Job*>(p);
+            job.code = guarded(job.s);
+            return nullptr;
+        },&job)) {
+        std::cerr << "error: no search thread\n";
+        return 2;
+    }
+    pthread_join(thread,nullptr);
+    return job.code;
+#endif
+}
