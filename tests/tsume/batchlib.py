@@ -1,4 +1,5 @@
 """Run JSON-lines questions through toki-batch, or KomoringHeights' tsume-batch, in several processes."""
+import concurrent.futures
 import json
 import os
 import subprocess
@@ -9,7 +10,7 @@ FLAGS = 0x08000000 | 0x00004000 if os.name == 'nt' else 0   # no console window,
 
 
 def popen(exe, args):
-    command = [exe, 'tsume-batch ' + args, ',', 'quit']      # toki-batch accepts this form too
+    command = [os.path.abspath(exe), 'tsume-batch ' + args, ',', 'quit']      # toki-batch accepts this form too
     return subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                             text=True, encoding='utf-8', creationflags=FLAGS)
 
@@ -70,11 +71,9 @@ def ask(exe, questions, args='hash=64', jobs=1, out=None, limit=None):
         if p:
             p.communicate('end\n')
 
-    threads = [threading.Thread(target=work) for _ in range(jobs)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
+    with concurrent.futures.ThreadPoolExecutor(jobs) as pool:
+        for done in [pool.submit(work) for _ in range(jobs)]:
+            done.result()
     if file:
         file.close()
     return answers

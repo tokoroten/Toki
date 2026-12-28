@@ -42,6 +42,7 @@ KH の呼び方 `EXE "tsume-batch hash=…" , quit` でも動くので、判定�
 - `lineReason`: 詰みは証明できたが、手順か最短の手数が出せなかった理由。このとき `mateLenMinimal` は false。`pvComplete` も false なら `mateLen` は無い。
 
 `verdict` の `mate` / `nomate` / `notWithin` は証明できたものだけ。エンジンの内部の矛盾は `error` にして理由を付け、エンジンを作り直して次の問いに進む。
+`mateLen` は載せた手順の長さで、`mateLenMinimal` が false のときは最短の手数の上限でも下限でもない（玉方が最長に逃げた手順とは限らない。KH の `post=None` も同じ）。手数が要るときは `MinLength` か `maxlen` で聞く。
 手順は返す前に 1 手ずつ並べ直し、終わりが詰みであることを確かめる。
 
 ## 決定性

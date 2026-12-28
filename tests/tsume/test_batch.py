@@ -99,7 +99,6 @@ def properties(rows):
                 truth = [(x['verdict'], length(x)) for x in a] + [('notWithin', None)] * (len(small) - len(a))
                 wrong = [(x['id'], budget) for x, (v, m) in zip(small, truth) if x['verdict'] == 'error' or
                          (x['verdict'] in DECIDED and v in DECIDED and x['verdict'] != v) or
-                         (x['verdict'] == 'mate' and m and (x['mateLen'] < m if x['pvComplete'] else False)) or
                          (length(x) and m and length(x) != m) or
                          (x['verdict'] == 'unknown') != ('reason' in x) or x['nodes'] > 2 * budget]
                 check(f'{rule}: {post} at {budget} nodes ({sum(x["verdict"] == "unknown" for x in small)} unknown)',
