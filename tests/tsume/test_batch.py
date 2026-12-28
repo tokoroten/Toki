@@ -168,6 +168,54 @@ def kept(sfens):
         check('keepTable: the same batch twice', [q for q, x, y in zip(chain, a, again) if B.strip(x) != B.strip(y)], len(chain))
 
 
+# Lengths under the TSUME rule with and without Toki's exception for short recaptures.
+RECAPTURE = [('9/9/4+R1+B2/6S2/9/6kg1/9/6S2/6r2 b b3g2s4n4l18p 1', 9, 11),
+             ('9/9/9/9/9/9/1R1GS1+S2/4k4/6+p+L1 b r2b3g2s4n3l17p 1', 13, 15),
+             ('9/9/9/9/6g2/5Bg2/5RS1S/4RG3/5S1k1 b bgs4n4l18p 1', 15, 17)]
+
+
+def region(rows):
+    """rulef tsume: the main-line region against one question for each of its positions."""
+    rule = {'rulef': 'tsume', 'shortRecapture': False}
+    a = ask([{'sfen': r['sfen'], 'post': 'MinLength', 'region': True, 'replies': True, **rule} for r in rows])
+    plain = ask([{'sfen': r['sfen'], 'post': 'MinLength', **rule} for r in rows])
+    check('tsume: the region leaves the length alone', [r['id'] for r, x, y in zip(rows, a, plain)
+          if (x['verdict'], length(x)) != (y['verdict'], length(y)) or x['verdict'] == 'error'], len(rows))
+    nodes, wrong = [], []
+    for r, x in zip(rows, a):
+        if x['verdict'] != 'mate' or 'region' not in x:
+            wrong += [r['id']] * (x['verdict'] == 'mate')
+            continue
+        at, tree = 0, x['region']
+        for m in x['line']:
+            to = dict(tree[at]['moves'])
+            if m not in to or tree[to[m]]['clean'] != tree[at]['clean'] or not tree[to[m]]['main']:
+                wrong.append((r['id'], m))
+                break
+            last, at = tree[at], to[m]
+        if tree[at]['plies'] or len(x['line']) != x['mateLen']:
+            wrong.append((r['id'], 'end'))
+        if [[m, tree[t]['hand']] for m, t in last['moves']] != x['finalMates']:
+            wrong.append((r['id'], 'final mates'))
+        nodes += [n for n in tree if n['plies']][:40]
+    check('tsume: the main line runs through the region', wrong, len(rows))
+    got = ask([{'sfen': n['pos'] + ' 1', **rule,
+                **({'multipv': 'all', 'maxlen': n['plies']} if n['or'] else {'post': 'MinLength', 'replies': True})} for n in nodes])
+    wrong = []
+    for n, x in zip(nodes, got):
+        moves = sorted(m for m, _ in n['moves'])
+        if x['verdict'] == 'unknown' or x.get('unknown'):
+            continue
+        if n['or']:
+            wrong += [(n['pos'], x)] * (moves != sorted(e['move'] for e in x['mates']))
+        else:
+            wrong += [(n['pos'], x)] * ((moves, n['plies'], sorted(n['futile'])) != (sorted(x['longest']), x['mateLen'], sorted(x['futile'])))
+    check('tsume: every position of the region as a question of its own', wrong, len(nodes))
+    lengths = ask([{'sfen': s, 'rulef': 'tsume', 'post': 'MinLength', 'shortRecapture': on} for s, *_ in RECAPTURE for on in (True, False)])
+    check('tsume: shortRecapture', [x for x, w in zip(lengths, [w for _, on, off in RECAPTURE for w in (on, off)])
+          if length(x) != w], len(lengths))
+
+
 def inputs():
     good = json.dumps({'id': 'x', 'sfen': MATE1})
     q = lambda **kw: json.dumps({'id': 7, 'sfen': MATE1, **kw})
@@ -182,10 +230,12 @@ def inputs():
         q(moves='G*1b'): 'bad moves', q(moves=[1]): None,
         # Mate by a pawn drop is not a legal move.
         q(sfen='7lk/7l1/7G1/9/9/9/9/9/9 b P 1', moves=['P*1b']): 'illegal move',
-        q(rulef=1): 'not supported', q(rulef=2): 'not supported', q(rulef='tsume'): 'not supported', q(rulef=None): 'bad rulef',
+        q(rulef=1): 'not supported', q(rulef=2): 'not supported', q(rulef='classical'): 'not supported', q(rulef=None): 'bad rulef',
         q(ufz='allow'): 'not supported', q(ufz=True): 'not supported', q(graph=True): 'not supported',
         q(pv='canonical'): 'unknown field', q(multipv=2): 'not supported', q(post='UpperBound'): 'not supported',
-        q(threads=2): 'unknown field', q(nodes=-1): 'bad nodes', q(nodes=1.5): 'bad nodes', q(nodes='9'): 'bad nodes',
+        q(shortRecapture=False): None, q(rulef='tsume', shortRecapture=1): None,
+        q(region=True): 'region needs', q(region=True, post='MinLength', multipv='all'): 'region needs',
+        q(replies=True): 'replies', q(regionMax=0): 'bad regionMax', q(threads=2): 'unknown field', q(nodes=-1): 'bad nodes', q(nodes=1.5): 'bad nodes', q(nodes='9'): 'bad nodes',
         q(nodes=2**64): 'bad nodes', q(maxlen=4096): 'bad maxlen', q(keepTable=1): 'bad keepTable',
         q(multipv='all', maxlen=0): 'at least 1', q(multipv='all', moves=['G*1b']): 'attacker to move',
     }
@@ -208,6 +258,8 @@ def inputs():
         ({'sfen': MATE5, 'nodes': 1}, {'verdict': 'unknown', 'reason': 'nodes', 'nodes': 1}),
         ({'sfen': '8k/9/9/9/9/9/9/9/4P4 b - 1'}, {'verdict': 'nomate'}),
         ({'sfen': '8k/9/9/9/9/9/9/9/4P4 b - 1', 'multipv': 'all'}, {'verdict': 'nomate', 'checks': 0}),
+        ({'sfen': MATE5, 'rulef': 'tsume', 'post': 'MinLength', 'region': True, 'regionMax': 1},
+         {'verdict': 'mate', 'mateLen': 5, 'mateLenMinimal': True, 'regionReason': 'wide region'}),
         # Both kings. A black king in check defends, as KomoringHeights reads it.
         ({'sfen': '8k/9/7G1/9/9/9/9/9/K8 b G 1'}, {'verdict': 'mate', 'mateLen': 1, 'rootOr': True}),
         ({'sfen': '8k/9/7G1/9/9/9/9/8r/8K b G 1', 'listMoves': True},
@@ -239,6 +291,8 @@ def inputs():
 if FIXED:
     inputs()
 path = os.path.join(HERE, 'cases.jsonl') if FIXED else sys.argv[3]
-properties([json.loads(x) for x in open(path, encoding='utf-8')])
+figures = [json.loads(x) for x in open(path, encoding='utf-8')]
+properties(figures)
+region(figures)
 print('FAILED' if failures else 'all passed')
 sys.exit(bool(failures))

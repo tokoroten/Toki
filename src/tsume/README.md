@@ -1,14 +1,15 @@
 # toki-batch: Toki を JSON 行で使う窓口
 
 TSUME の手元だけの fork（枝 `tsume/batch`、公開・push しない）。上流は Toki v0.2.0（6bce903、CC0）。
-設計は TSUME の `docs/experiments/toki-eval/FORK_INTERFACE.md`、ここにあるのは段階 1（規約 `none` と `toki`）。
+設計は TSUME の `docs/experiments/toki-eval/FORK_INTERFACE.md`、ここにあるのは段階 1（規約 `none` と `toki`）と段階 2（規約 `tsume`、主線の周り）。
 
 ## ビルド
 
 - CMake: 上流の手順のまま `toki-batch` もできる（`src/tsume/batch.cmake`）。
 - CMake が無い Windows: `bash src/tsume/build-win.sh NAME`（llvm-mingw）。`-UNDEBUG` を足すと、上流の assert が全部有効になる。
 
-上流のファイルの差分は 3 行だけ（`solver.hpp` の friend 1 行、`CMakeLists.txt` の include と空行）。探索の中身は変えていない。
+上流のファイルの差分は、`solver.hpp` の friend 1 行、`CMakeLists.txt` の include、それと `board.hpp`・`engine.hpp`・`analysis.cpp` の `switches`（規約の旗）。
+旗が全部切れているとき（`rulef` が `none`・`toki`）の答えとノード数は、旗を入れる前と同じ。
 
 ## 使い方
 
@@ -29,6 +30,10 @@ KH の呼び方 `EXE "tsume-batch hash=…" , quit` でも動くので、判定�
 | `post` | `None`（既定）か `MinLength`（最短まで） |
 | `multipv` | `"all"` だけ。根の王手を USI のバイト順に 1 手ずつ、それぞれ 1 問として解く |
 | `rulef` | `"none"`（`0` も同じ。応手を全部数える。KH の `rulef=0`）か `"toki"`（上流の標準の規約） |
+| `rulef: "tsume"` | TSUME の規約 F 0.21.0 の案。Toki の無駄合との違いは、移動合がいつも有効なことと、手数だけを比べて駒余りを見ないこと |
+| `shortRecapture` | `toki` と `tsume`。玉がすぐ取り返す短い変化の例外を使うか（既定 true = Toki のまま。採否は未決） |
+| `replies` | 玉方の根で、無駄合 `futile` と最長の有効な応手 `longest` を返す（`post=MinLength`、`multipv` なし） |
+| `region` | 攻方の根で、主線 `line`、最終手の局面の詰む手の全部とその後の攻方の持駒 `finalMates`、主線の周りの局面 `region` を返す（`post=MinLength`、`multipv` なし） |
 | `listMoves` | `rootMoves` に合法手（攻方は王手）の一覧 |
 | `keepTable` | 前の問いの表を使う。`none` が続くときだけ効き、`tableKept` に実際に使ったかを返す |
 | `ufz`, `graph` | `"forbid"`（または false）、false だけ |
@@ -44,6 +49,23 @@ KH の呼び方 `EXE "tsume-batch hash=…" , quit` でも動くので、判定�
 `verdict` の `mate` / `nomate` / `notWithin` は証明できたものだけ。エンジンの内部の矛盾は `error` にして理由を付け、エンジンを作り直して次の問いに進む。
 `mateLen` は載せた手順の長さで、`mateLenMinimal` が false のときは最短の手数の上限でも下限でもない（玉方が最長に逃げた手順とは限らない。KH の `post=None` も同じ）。手数が要るときは `MinLength` か `maxlen` で聞く。
 手順は返す前に 1 手ずつ並べ直し、終わりが詰みであることを確かめる。
+
+## 主線の周り（`region`）
+
+`region` は局面の配列で、先頭が根。根から、攻方は最短の王手の全部、玉方は最長の有効な応手の全部をたどって着く局面が、1 つずつ入る。
+
+| 欄 | 意味 |
+| --- | --- |
+| `pos` | 局面（手数の欄なし） |
+| `or`, `plies` | 攻方の番か、詰みまでの手数 |
+| `moves` | `[手, 行き先の番号]` |
+| `amari` | 同じ手数のまま、攻方が駒を余らせられるか |
+| `clean` | ここから先が規約 C を満たすか |
+| `main` | 主線の範囲に入るか（玉方の応手のうち、駒が余る変化を除いて着く局面） |
+| `hand` | 詰んだ局面だけ。攻方の持駒（無ければ `-`） |
+| `futile` | `replies` も付けたとき、玉方の局面の無駄合 |
+
+主線は、自分と `clean` が同じ子のうち、USI の順で最小の手（末尾の `+` を外して比べ、同じなら成りが先）をたどる。出せないときは `regionReason` に理由が付く。局面の数の上限は `regionMax`（既定 20 万）で、越えると理由は `wide region`。手数は、主線が出せなくても返る。
 
 ## 決定性
 

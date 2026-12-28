@@ -46,6 +46,7 @@ struct Ask {
     RuleF rule = RuleF::None;
     RuleSwitches switches;   // ignored under None
     bool region = false;     // needs shortest, and the attacker to move
+    std::size_t region_max = 200'000; // positions
     bool replies = false;    // sort the replies at a defence root (needs shortest)
     std::uint64_t nodes = 0; // of the mate search, and again of the line. 0 is unlimited
     int maxlen = -1;         // mate within this many plies? -1: at any length

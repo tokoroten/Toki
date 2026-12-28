@@ -15,7 +15,7 @@ constexpr int QuickProof = 1<<14;
 
 // The reasons for which the engine may give up without a contradiction.
 bool resource(std::string_view reason) {
-    for (std::string_view r : {"nodes","depth","proof size","proof memory","wide tree"})
+    for (std::string_view r : {"nodes","depth","proof size","proof memory","wide tree","wide region"})
         if (reason==r) return true;
     return false;
 }
@@ -252,8 +252,6 @@ void Session::sort_replies(const Board& pos, Reply& reply) {
 }
 
 namespace {
-constexpr int RegionCap = 200'000;
-
 // USI order with the promotion before the same move without it.
 std::pair<std::string,bool> line_key(Move m) {
     auto s = m.usi();
@@ -275,7 +273,7 @@ void Session::walk_region(const Board& pos, const Ask& ask, Reply& reply) {
         auto enter = [&](const Board& b, Side turn, int plies) {
             auto [it,fresh] = known.try_emplace({position_key(b.key,turn),b.hand[Attack],plies},int(r.nodes.size()));
             if (fresh) {
-                if (r.nodes.size()>=RegionCap) throw Stop{"wide tree"};
+                if (r.nodes.size()>=ask.region_max) throw Stop{"wide region"};
                 r.nodes.push_back({b,turn,plies,false,false,false,{},{}});
             }
             return it->second;

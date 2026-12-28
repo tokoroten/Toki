@@ -10,6 +10,7 @@
 #include <iostream>
 #include <optional>
 #include <sstream>
+#include <utility>
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
@@ -100,6 +101,11 @@ void parse(const string& text, Question& q) {
             q.multipv = true;
         } else if (key=="listMoves") q.list_moves = flag();
         else if (key=="region") q.ask.region = flag();
+        else if (key=="regionMax") {
+            const auto n = number();
+            if (!n || n>10'000'000) throw bad("from 1 to 10000000");
+            q.ask.region_max = std::size_t(n);
+        }
         else if (key=="replies") q.ask.replies = flag();
         else if (key=="shortRecapture") q.recapture = flag();
         else if (key=="movingBlocks") q.moving = flag();
