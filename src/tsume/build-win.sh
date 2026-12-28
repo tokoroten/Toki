@@ -17,8 +17,8 @@ export -f compile; export FLAGS OUT ID
 ls src/*.cpp src/tsume/*.cpp | xargs -P "${JOBS:-6}" -I{} bash -c '
     case {} in src/usi.cpp) compile {} -DTOKI_CP932;;
                src/tsume/batch.cpp) compile {} "-DTOKI_ENGINE_ID=\"$ID\"";; *) compile {};; esac'
-CORE=$(ls "$OUT"/obj/*.o | grep -v -E '/(usi|batch|session)\.o$')
+CORE=$(ls "$OUT"/obj/*.o | grep -v -E '/(usi|batch|session|tree)\.o$')
 LINK="-static -Wl,--stack,33554432"
 clang++ $LINK -o "$OUT/toki.exe" "$OUT/obj/usi.o" $CORE
-clang++ $LINK -o "$OUT/toki-batch.exe" "$OUT/obj/batch.o" "$OUT/obj/session.o" $CORE
+clang++ $LINK -o "$OUT/toki-batch.exe" "$OUT/obj/batch.o" "$OUT/obj/session.o" "$OUT/obj/tree.o" $CORE
 ls -l "$OUT"/*.exe

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../solver.hpp"
+#include "tree.hpp"
 #include <memory>
 #include <string>
 #include <vector>
@@ -47,6 +48,7 @@ struct Ask {
     RuleSwitches switches;   // ignored under None
     bool region = false;     // needs shortest, and the attacker to move
     std::size_t region_max = 200'000; // positions
+    bool tree = false;       // needs shortest, and the attacker to move
     bool replies = false;    // sort the replies at a defence root (needs shortest)
     std::uint64_t nodes = 0; // of the mate search, and again of the line. 0 is unlimited
     int maxlen = -1;         // mate within this many plies? -1: at any length
@@ -62,6 +64,7 @@ struct Reply {
     bool minimal = false;    // no shorter mate exists under the rule
     Replies replies;
     Region region;
+    Tree tree;
     std::string line_reason; // why a proved mate has no line or no shortest length
     std::uint64_t nodes = 0;
     bool kept = false;       // the tables were in fact reused

@@ -216,6 +216,44 @@ def region(rows):
           if length(x) != w], len(lengths))
 
 
+def tree(rows):
+    """graph: the solution tree against the region and against one question per refutation."""
+    rule = {'rulef': 'tsume', 'shortRecapture': False}
+    a = ask([{'sfen': r['sfen'], 'post': 'MinLength', 'region': True, 'graph': True, **rule} for r in rows])
+    small = ask([{'sfen': r['sfen'], 'post': 'MinLength', 'graph': True, **rule} for r in rows])
+    wrong, questions, wanted, trees = [], [], [], 0
+    for r, x, y in zip(rows, a, small):
+        if x['verdict'] != 'mate' or 'solution' not in x:
+            wrong += [(r['id'], x.get('graphError'))] * (x.get('graphError') != ('noMate' if x['verdict'] == 'nomate' else 'budget'))
+            continue
+        trees += 1
+        nodes, left = x['solution']['graph']['nodes'], {'n0': x['mateLen']}
+        same = {n['pos']: sorted(m for m, _ in n['moves']) for n in x['region']}
+        if (y.get('line'), y.get('solution', {}).get('graph')) != (x['line'], x['solution']['graph']) or not x['solution']['defenseCoverageVerified']:
+            wrong.append((r['id'], 'alone'))
+        for name, n in nodes.items():
+            pos, moves = n['sfen'][:-2], n['moves']
+            if n['side'] == 'attack' and pos in same and same[pos] != [m['usi'] for m in moves if m.get('next')]:
+                wrong.append((r['id'], pos))
+            for m in moves:
+                if 'next' in m:
+                    left[m['next']] = left[name] - 1
+                    if nodes[m['next']]['distance'] != m['distance'] - 1:
+                        wrong.append((r['id'], pos, m))
+                elif len(questions) < 4000 and left[name] > 2:
+                    # Against the reply played, no mate sooner than claimed.
+                    if m['outcome'] == 'MATE':
+                        questions.append({'sfen': n['sfen'], 'moves': [m['usi'], m['refutation']], 'post': 'MinLength', **rule})
+                        wanted.append(m['distance'] - 2)
+                    else:
+                        questions.append({'sfen': n['sfen'], 'moves': [m['usi'], m['refutation']], 'maxlen': left[name] - 2, **rule})
+                        wanted.append(None)
+    got = ask(questions)
+    wrong += [(q, w, x['verdict']) for q, w, x in zip(questions, wanted, got) if x['verdict'] != 'unknown' and
+              (x['verdict'] != 'notWithin' if w is None else length(x) != w)]
+    check(f'graph: {trees} trees, their replies to {len(questions)} wrong checks', wrong, len(rows))
+
+
 def inputs():
     good = json.dumps({'id': 'x', 'sfen': MATE1})
     q = lambda **kw: json.dumps({'id': 7, 'sfen': MATE1, **kw})
@@ -231,7 +269,7 @@ def inputs():
         # Mate by a pawn drop is not a legal move.
         q(sfen='7lk/7l1/7G1/9/9/9/9/9/9 b P 1', moves=['P*1b']): 'illegal move',
         q(rulef=1): 'not supported', q(rulef=2): 'not supported', q(rulef='classical'): 'not supported', q(rulef=None): 'bad rulef',
-        q(ufz='allow'): 'not supported', q(ufz=True): 'not supported', q(graph=True): 'not supported',
+        q(ufz='allow'): 'not supported', q(ufz=True): 'not supported', q(graph=True): 'graph needs',
         q(pv='canonical'): 'unknown field', q(multipv=2): 'not supported', q(post='UpperBound'): 'not supported',
         q(shortRecapture=False): None, q(rulef='tsume', shortRecapture=1): None,
         q(region=True): 'region needs', q(region=True, post='MinLength', multipv='all'): 'region needs',
@@ -294,5 +332,6 @@ path = os.path.join(HERE, 'cases.jsonl') if FIXED else sys.argv[3]
 figures = [json.loads(x) for x in open(path, encoding='utf-8')]
 properties(figures)
 region(figures)
+tree(figures)
 print('FAILED' if failures else 'all passed')
 sys.exit(bool(failures))

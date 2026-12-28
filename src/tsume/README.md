@@ -36,9 +36,10 @@ KH の呼び方 `EXE "tsume-batch hash=…" , quit` でも動くので、判定�
 | `region` | 攻方の根で、主線 `line`、最終手の局面の詰む手の全部とその後の攻方の持駒 `finalMates`、主線の周りの局面 `region` を返す（`post=MinLength`、`multipv` なし） |
 | `listMoves` | `rootMoves` に合法手（攻方は王手）の一覧 |
 | `keepTable` | 前の問いの表を使う。`none` が続くときだけ効き、`tableKept` に実際に使ったかを返す |
-| `ufz`, `graph` | `"forbid"`（または false）、false だけ |
+| `graph` | `tsume` で、攻方の根の解の木 `solution` を返す（`post=MinLength`、`multipv` なし）。下を参照 |
+| `ufz` | `"forbid"`（または false）だけ |
 
-ほかの欄や値（`rulef` の 1・2、`ufz=allow`、`pv`、`graph=true` など）は `error`。黙って無視することはない。
+ほかの欄や値（`rulef` の 1・2、`ufz=allow`、`pv` など）は `error`。黙って無視することはない。
 
 答えの欄は KH と同じ（`verdict`、`state`、`nodes`、`rootOr`、`rootSfen`、`mateLen`、`mateLenMinimal`、`pv`、`pvComplete`、`mates` / `refuted` / `notWithin` / `unknown` / `errors` …）。足した欄は次のとおり。
 
@@ -66,6 +67,18 @@ KH の呼び方 `EXE "tsume-batch hash=…" , quit` でも動くので、判定�
 | `futile` | `replies` も付けたとき、玉方の局面の無駄合 |
 
 主線は、自分と `clean` が同じ子のうち、USI の順で最小の手（末尾の `+` を外して比べ、同じなら成りが先）をたどる。出せないときは `regionReason` に理由が付く。局面の数の上限は `regionMax`（既定 20 万）で、越えると理由は `wide region`。手数は、主線が出せなくても返る。
+
+## 解の木（`graph`）
+
+`solution` は、TSUME のカタログに入れる解の木と、木全体の数え上げ。形は KH の fork の `graph=true` の答えと同じ（説明は KH の fork の `docs/tsume/graph.md`）。
+
+- 合法な王手の全部と、無駄合を除く合法な応手の全部が入る。最長でない応手も詰みまでたどる。正解でない王手には、逃れる応手（長く詰む手なら最長の応手）が 1 つ付く。
+- 節は「残りの手数の上限と局面」の組で 1 つ。`id` は作った順。
+- `defenseCoverageVerified` は、玉方の局面ごとに、合法な応手の一覧を別の作り方でもう 1 度作り、木の手と同じだったときだけ true。
+- `nodesKind` は `"toki"`。`nodes`・`totalSearchNodes` は木を作るのに使った探索ノードで、KH の値とは比べられない。
+- 予算は `nodes` で、詰みの探索・手順とは別に、木にも同じ数を使える。`graphNodes` が使った数、`graphSize` が木の局面の数。
+- `line` は主線。`region` も付けたときは、2 つの主線が同じことを確かめる。
+- 出せないときは `graphError`: `budget`、`nodeCap`（20 万局面）、`noMate`、`noLength`、`defenceRoot`、`mainLineMismatch`、`whiteAttacks`（後手が攻める図は未対応）。
 
 ## 決定性
 

@@ -155,6 +155,7 @@ public:
                  Previous* = nullptr);
 private:
     friend class Session; // src/tsume: the JSON lines front end
+    friend class TreeBuilder;
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

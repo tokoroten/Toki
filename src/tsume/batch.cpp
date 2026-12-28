@@ -11,6 +11,8 @@
 #include <optional>
 #include <sstream>
 #include <utility>
+#include <algorithm>
+#include <charconv>
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
@@ -43,6 +45,8 @@ struct Question {
         ask.switches.plain_length = surplus ? !*surplus : ours;
         if (ask.rule==RuleF::None && (recapture || moving || surplus))
             throw Refused("shortRecapture, movingBlocks and surplusTies need rulef toki or tsume");
+        if (ask.tree && (!ask.shortest || multipv || ask.rule!=RuleF::Tsume))
+            throw Refused("graph needs rulef tsume and post MinLength, without multipv");
         if (ask.region && (!ask.shortest || multipv)) throw Refused("region needs post MinLength, without multipv");
         if (ask.replies && (!ask.shortest || multipv)) throw Refused("replies needs post MinLength, without multipv");
     }
@@ -112,7 +116,7 @@ void parse(const string& text, Question& q) {
         else if (key=="surplusTies") q.surplus = flag();
         else if (key=="keepTable") q.ask.keep = flag();
         else if (key=="graph") {
-            if (flag()) throw unsupported("true");
+            q.ask.tree = flag();
         } else if (key=="ufz") {
             // Only the real rule, under which mate by a pawn drop is illegal.
             if (!(v.type==Type::Bool && !v.flag) && !(v.type==Type::String && v.text=="forbid"))
@@ -295,6 +299,86 @@ string common(const Question& q, const Root& root) {
     return s;
 }
 
+// The `solution` object of TSUME's catalogue: the tree as the game needs it
+// (without futile replies, nor longest replies outside the main region) and
+// the counts over the whole tree.
+string solution_text(const Tree& t) {
+    const auto& root = t.nodes[0];
+    string nodes;
+    std::vector<bool> written(t.nodes.size());
+    std::vector<int> todo{0};
+    while (!todo.empty()) {
+        const int id = todo.back();
+        todo.pop_back();
+        if (written[id]) continue;
+        written[id] = true;
+        const auto& n = t.nodes[id];
+        const string name = "\"n"+to_string(id)+"\"";
+        if (!nodes.empty()) nodes += ',';
+        nodes += name+":{\"id\":"+name+",\"side\":"+(n.turn==Attack ? "\"attack\"" : "\"defense\"")+
+                 ",\"sfen\":"+json::quote(sfen_text(n.board,n.turn,1))+",\"outcome\":\"MATE\",\"distance\":"+to_string(n.plies)+
+                 ",\"moves\":[";
+        std::vector<int> children;
+        bool first = true;
+        for (const auto& x : n.edges) {
+            if (x.useless || (n.turn==Defend && n.longest(x) && !t.candidate(n,x))) continue;
+            if (!first) nodes += ',';
+            first = false;
+            nodes += "{\"usi\":\""+x.move.usi()+"\",\"outcome\":"+(x.mate ? "\"MATE\",\"distance\":"+to_string(x.plies) : "\"REFUTED\"");
+            if (x.next>=0) {
+                nodes += ",\"next\":\"n"+to_string(x.next)+"\"";
+                children.push_back(x.next);
+            }
+            if (x.reply) nodes += ",\"refutation\":\""+x.reply.usi()+"\"";
+            nodes += '}';
+        }
+        nodes += "]}";
+        todo.insert(todo.end(),children.rbegin(),children.rend());
+    }
+    std::uint64_t replies = 0, widest = 0, defences = 0, blocks = 0, useless = 0, drops = 0, promotions = 0, king = 0;
+    for (const auto& n : t.nodes) {
+        if (n.turn==Defend) {
+            ++defences;
+            replies += n.edges.size();
+            widest = std::max<std::uint64_t>(widest,n.edges.size());
+        }
+        for (const auto& x : n.edges) {
+            drops += x.move.is_drop();
+            promotions += x.move.promotes();
+            king += x.move.before==King;
+            useless += x.useless;
+            blocks += n.turn==Defend && x.move.is_drop() && !x.useless;
+        }
+    }
+    Move best{};
+    int correct = 0;
+    for (const auto& x : root.edges)
+        if (root.longest(x)) {
+            ++correct;
+            if (!best || line_key(x.move)<line_key(best)) best = x.move;
+        }
+    const int k = root.board.king[Defend];
+    int near = 0;
+    for (int s=0; s<81; ++s) near += root.board.cell[s] && distance(s,k)<=2;
+    const int edge = std::min({file(k),8-file(k),rank(k),8-rank(k)});
+    char mean[32];
+    const auto end = std::to_chars(mean,mean+sizeof mean,defences ? double(replies)/double(defences) : 0.0).ptr;
+    auto field = [](const char* name, std::uint64_t v) { return ",\""+string(name)+"\":"+to_string(v); };
+    const string plies = to_string(root.plies);
+    return "{\"matePly\":"+plies+",\"uniqueFirstMove\":"+text(correct==1)+",\"firstMove\":\""+best.usi()+
+           "\",\"yozumeAllowed\":false"+field("attackerBranchNodes",t.branching)+field("maxAttackerBranching",t.widest)+
+           ",\"graph\":{\"root\":\"n0\",\"nodes\":{"+nodes+"}},\"stats\":{\"nodes\":"+to_string(t.searched)+field("cacheHits",t.shared)+
+           ",\"budgetExhausted\":false,\"maxPly\":"+plies+",\"exhaustiveWithinBound\":true"+field("nodesNonFutile",t.nodes.size())+
+           ",\"nodesKind\":\"toki\"},\"defenseCoverageVerified\":"+text(t.covered)+",\"features\":{\"matePly\":"+plies+
+           field("totalSearchNodes",t.searched)+field("solutionTreeNodeCount",t.nodes.size())+field("solutionTreeDepth",root.plies)+
+           field("defenderBranchCount",replies)+field("maxDefenderBranching",widest)+",\"meanDefenderBranching\":"+string(mean,end)+
+           field("legalCheckingMovesAtRoot",root.edges.size())+field("plausibleWrongChecks",root.edges.size()-correct)+
+           ",\"falseMoveDifficulty\":0"+field("numberOfInterpositions",blocks)+field("numberOfUselessInterpositions",useless)+
+           ",\"inertPieceCount\":0"+field("numberOfDrops",drops)+",\"numberOfSacrifices\":0"+field("numberOfPromotions",promotions)+
+           field("kingMoveCount",king)+field("attackerPieceCount",count(root.board.side[Attack]))+field("boardPieceCount",count(root.board.occupied))+
+           field("visualDensityNearKing",near)+field("edgeDistance",edge)+field("transpositionCount",t.shared)+"}}";
+}
+
 string single(Session& session, const Question& q, const Root& root) {
     const Reply r = session.ask(root.board,root.turn,q.ask);
     static constexpr const char* verdicts[] = {"mate","nomate","notWithin","unknown","error"};
@@ -353,6 +437,20 @@ string single(Session& session, const Question& q, const Root& root) {
         });
     } else if (q.ask.region && r.verdict==Reply::Mate)
         s += ",\"regionReason\":"+json::quote(root.turn==Defend ? "defence root" : !r.region.reason.empty() ? r.region.reason : "no shortest length");
+    if (q.ask.tree) {
+        // The names of TSUME's fork of KomoringHeights.
+        const auto& t = r.tree;
+        const string why = root.turn==Defend ? "defenceRoot" : root.flipped ? "whiteAttacks" :
+            r.verdict==Reply::NoMate || r.verdict==Reply::NotWithin ? "noMate" : !r.minimal ? "noLength" :
+            t.reason=="nodes" ? "budget" : t.reason=="node cap" ? "nodeCap" : !t.reason.empty() ? t.reason :
+            r.region.known && r.region.line!=t.line ? "mainLineMismatch" : "";
+        s += ",\"graphNodes\":"+to_string(t.searched);
+        if (!why.empty()) s += ",\"graphError\":"+json::quote(why);
+        else {
+            if (!r.region.known) s += ",\"line\":"+array(t.line,[&](Move m) { return json::quote(m.usi()); });
+            s += ",\"graphSize\":"+to_string(t.nodes.size())+",\"solution\":"+solution_text(t);
+        }
+    }
     if (q.recapture) s += ",\"recaptures\":"+to_string(switches.recaptures);
     s += why(r);
     if (q.ask.keep) s += ",\"tableKept\":"+string(text(r.kept));

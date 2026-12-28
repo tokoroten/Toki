@@ -15,7 +15,7 @@ constexpr int QuickProof = 1<<14;
 
 // The reasons for which the engine may give up without a contradiction.
 bool resource(std::string_view reason) {
-    for (std::string_view r : {"nodes","depth","proof size","proof memory","wide tree","wide region"})
+    for (std::string_view r : {"nodes","depth","proof size","proof memory","wide tree","wide region","node cap"})
         if (reason==r) return true;
     return false;
 }
@@ -251,16 +251,6 @@ void Session::sort_replies(const Board& pos, Reply& reply) {
     });
 }
 
-namespace {
-// USI order with the promotion before the same move without it.
-std::pair<std::string,bool> line_key(Move m) {
-    auto s = m.usi();
-    const bool plain = s.back()!='+';
-    if (!plain) s.pop_back();
-    return {s,plain};
-}
-}  // namespace
-
 // Lengths strictly decrease along the edges, so the nodes in order of their
 // length are also in order of dependence.
 void Session::walk_region(const Board& pos, const Ask& ask, Reply& reply) {
@@ -362,6 +352,15 @@ Reply Session::ask(const Board& pos, Side turn, const Ask& ask) {
         reply.reason = attempt([&] { prove(pos,turn,ask,reply); });
         if (reply.verdict==Reply::Mate) line(pos,turn,ask,reply);
         if (ask.region && turn==Attack && reply.minimal) walk_region(pos,ask,reply);
+        if (ask.tree && turn==Attack && reply.minimal) {
+            auto& t = reply.tree;
+            auto& e = *engine;
+            const auto before = e.budget.stats.nodes;
+            e.archive.enabled = false;
+            e.budget.limits.nodes = ask.nodes ? before+ask.nodes : 0;
+            t.reason = attempt([&] { TreeBuilder(e,t).build(pos,int(reply.pv.size())); });
+            t.searched = e.budget.stats.nodes-before;
+        }
         if (ask.replies && turn==Defend && reply.minimal) sort_replies(pos,reply);
         reply.nodes = engine->budget.stats.nodes;
         if (reply.reason=="memory" || reply.line_reason=="memory") engine.reset();
