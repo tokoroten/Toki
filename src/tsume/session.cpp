@@ -5,8 +5,8 @@ namespace tsume {
 using namespace search;
 
 namespace {
-// Before a bounded question, look for an outright escape or a mate that
-// already fits. Wider boards settle most hopeless checks this way.
+// Try every question in this many nodes first. A bounded question is
+// settled as well by an outright escape or by a mate that already fits.
 constexpr int QuickProof = 1<<14;
 
 // The reasons for which the engine may give up without a contradiction.
@@ -98,17 +98,17 @@ void Session::prove(Board b, Side turn, const Ask& ask, Reply& reply) {
     if (settle(e.raw_value(b,turn))) return;
     e.archive.enabled = true;
     e.fold_checks = true;
-    if (ask.maxlen<0) {
-        auto v = e.initial_proof(b,turn);
-        e.fold_checks = false;
-        if (!settle(v)) throw Stop{"no decision"};
-        return;
-    }
     // One unit below Inf keeps to the plain search, without the large
-    // move-ordering tables of the full passes.
-    const auto v = e.scout(b,turn,0,QuickProof,Inf-1);
+    // move-ordering tables of the full passes. Clearing those takes
+    // longer than most questions.
+    auto v = e.scout(b,turn,0,QuickProof,Inf-1);
+    const bool done = settle(v);
+    if (!done && ask.maxlen<0) {
+        v = e.initial_proof(b,turn);
+        if (!settle(v)) throw Stop{"no decision"};
+    }
     e.fold_checks = false;
-    if (settle(v)) return;
+    if (done || ask.maxlen<0) return;
     e.archive.reset();
     reply.verdict = e.root_window(b,turn,score(ask.maxlen)) ? Reply::Mate : Reply::NotWithin;
 }
@@ -179,7 +179,7 @@ void Session::line(const Board& pos, Side turn, const Ask& ask, Reply& reply) {
         if (!replay(pos,turn,pv,ask.rule)) throw Stop{"inconsistent line"};
         reply.pv = std::move(pv);
         reply.complete = true;
-        reply.minimal = minimal;
+        reply.minimal = minimal || reply.pv.size()<=1;
     };
     Result raw;
     std::vector<int> upper;
@@ -225,9 +225,9 @@ void Session::line(const Board& pos, Side turn, const Ask& ask, Reply& reply) {
 Reply Session::ask(const Board& pos, Side turn, const Ask& ask) {
     Reply reply;
     if (turn==Defend) {
-        // Not in check: the defender has already escaped.
         if (!pos.checkers(Defend)) {
-            reply.verdict = ask.maxlen<0 ? Reply::NoMate : Reply::NotWithin;
+            reply.verdict = Reply::Error;
+            reply.reason = "defence root is not in check";
             return reply;
         }
         if (!pos.has_evasion()) {
