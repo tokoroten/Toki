@@ -8,6 +8,7 @@
 #include <exception>
 #include <fstream>
 #include <iostream>
+#include <optional>
 #include <sstream>
 #ifdef _WIN32
 #include <fcntl.h>
@@ -31,14 +32,28 @@ struct Question {
     std::vector<string> moves;
     Ask ask;
     bool multipv = false, list_moves = false;
+    // Parts of the rule on futile interpositions. Unset: as rulef says.
+    std::optional<bool> recapture, moving, surplus;
+
+    void set_switches() {
+        const bool ours = ask.rule==RuleF::Tsume;
+        ask.switches.no_recapture = !recapture.value_or(true);
+        ask.switches.moves_block = moving ? !*moving : ours;
+        ask.switches.plain_length = surplus ? !*surplus : ours;
+        if (ask.rule==RuleF::None && (recapture || moving || surplus))
+            throw Refused("shortRecapture, movingBlocks and surplusTies need rulef toki or tsume");
+        if (ask.region && (!ask.shortest || multipv)) throw Refused("region needs post MinLength, without multipv");
+        if (ask.replies && (!ask.shortest || multipv)) throw Refused("replies needs post MinLength, without multipv");
+    }
 };
 
 RuleF rule_of(const string& name) {
     if (name=="none" || name=="0") return RuleF::None;
     if (name=="toki") return RuleF::Toki;
-    throw Refused("rulef "+name+" is not supported (\"none\" or \"toki\")");
+    if (name=="tsume") return RuleF::Tsume;
+    throw Refused("rulef "+name+" is not supported (\"none\", \"toki\" or \"tsume\")");
 }
-const char* name(RuleF r) { return r==RuleF::None ? "none" : "toki"; }
+const char* name(RuleF r) { return r==RuleF::None ? "none" : r==RuleF::Toki ? "toki" : "tsume"; }
 
 // Read every field of a line, or refuse the question. Nothing is ignored.
 void parse(const string& text, Question& q) {
@@ -74,7 +89,7 @@ void parse(const string& text, Question& q) {
             if (n>=std::uint64_t(MaxPly)) throw bad("below 4096");
             q.ask.maxlen = int(n);
         } else if (key=="rulef") {
-            if (v.type!=Type::String && v.type!=Type::Number) throw bad("\"none\" or \"toki\"");
+            if (v.type!=Type::String && v.type!=Type::Number) throw bad("\"none\", \"toki\" or \"tsume\"");
             q.ask.rule = rule_of(v.text);
         } else if (key=="post") {
             if (v.type!=Type::String) throw bad("\"None\" or \"MinLength\"");
@@ -84,6 +99,11 @@ void parse(const string& text, Question& q) {
             if (v.type!=Type::String || v.text!="all") throw unsupported("other than \"all\"");
             q.multipv = true;
         } else if (key=="listMoves") q.list_moves = flag();
+        else if (key=="region") q.ask.region = flag();
+        else if (key=="replies") q.ask.replies = flag();
+        else if (key=="shortRecapture") q.recapture = flag();
+        else if (key=="movingBlocks") q.moving = flag();
+        else if (key=="surplusTies") q.surplus = flag();
         else if (key=="keepTable") q.ask.keep = flag();
         else if (key=="graph") {
             if (flag()) throw unsupported("true");
@@ -94,6 +114,7 @@ void parse(const string& text, Question& q) {
         } else throw Refused("unknown field "+key);
     }
     if (!fields.count("sfen")) throw Refused("no sfen");
+    q.set_switches();
 }
 
 // The engine's attacker is always black. A position whose attacker is
@@ -160,6 +181,19 @@ string sfen_text(const Board& b, Side turn, int ply) {
     return s+(turn==Attack ? " b " : " w ")+(hands.empty() ? "-" : hands)+" "+to_string(ply);
 }
 
+// turned() leaves white's hand first.
+string straight(const string& sfen) {
+    std::istringstream in(sfen);
+    string rows, side, hands, ply, black, white, digits;
+    in >> rows >> side >> hands >> ply;
+    for (char c : hands) {
+        if (c>='0' && c<='9') { digits += c; continue; }
+        (c>='a' ? white : black) += digits+c;
+        digits.clear();
+    }
+    return rows+" "+side+" "+black+white+" "+ply;
+}
+
 struct Root {
     Board board;        // the attacker is black here
     Side turn = Attack; // Defend: the position after a check
@@ -193,7 +227,7 @@ struct Root {
         }
         string text = sfen_text(board,turn,ply);
         sfen = flipped ? turned(text) : text;
-        if (flipped) reorder();
+        if (flipped) sfen = straight(sfen);
         // Who attacks, as KomoringHeights reads it: the side to move,
         // unless it is in check or there is no king to be mated.
         const Side them = other(turn);
@@ -206,19 +240,6 @@ struct Root {
             flipped = !flipped;
         }
         board.search_ply = 0;
-    }
-private:
-    // turned() leaves white's hand first.
-    void reorder() {
-        std::istringstream in(sfen);
-        string rows, side, hands, ply, black, white, digits;
-        in >> rows >> side >> hands >> ply;
-        for (char c : hands) {
-            if (c>='0' && c<='9') { digits += c; continue; }
-            (c>='a' ? white : black) += digits+c;
-            digits.clear();
-        }
-        sfen = rows+" "+side+" "+black+white+" "+ply;
     }
 };
 
@@ -282,6 +303,51 @@ string single(Session& session, const Question& q, const Root& root) {
         s += ",\"pv\":"+array(r.pv,[&](Move m) { return json::quote(root.usi(m)); });
         s += ",\"mateLenMinimal\":"+string(text(r.minimal));
     }
+    if (r.replies.known) {
+        auto names = [&](const std::vector<Move>& list) {
+            std::vector<string> v;
+            for (Move m : list) v.push_back(root.usi(m));
+            std::sort(v.begin(),v.end());
+            return array(v,json::quote);
+        };
+        s += ",\"futile\":"+names(r.replies.futile)+",\"longest\":"+names(r.replies.longest);
+    } else if (q.ask.replies && r.verdict==Reply::Mate && !q.ask.region)
+        s += ",\"repliesReason\":"+json::quote(root.turn==Attack ? "attack root" : !r.replies.reason.empty() ? r.replies.reason : "no shortest length");
+    // Moves in the main line's order of the attacker seen as black.
+    auto edges = [&](const Region::Node& n) {
+        return array(n.edges,[&](const Region::Edge& x) {
+            return "["+json::quote(root.usi(x.move))+","+to_string(x.to)+"]";
+        });
+    };
+    if (r.region.known) {
+        s += ",\"line\":"+array(r.region.line,[&](Move m) { return json::quote(root.usi(m)); });
+        // Every mate from the last position of the line, with the attacker's
+        // hand after it. A mate that leaves a piece there matters to rule C.
+        int at = 0;
+        for (std::size_t i=0; i+1<r.region.line.size(); ++i)
+            for (const auto& x : r.region.nodes[at].edges)
+                if (x.move==r.region.line[i]) { at = x.to; break; }
+        s += ",\"finalMates\":"+array(r.region.nodes[at].edges,[&](const Region::Edge& x) {
+            const auto hand = hand_text(r.region.nodes[x.to].board.hand[Attack],!root.flipped);
+            return "["+json::quote(root.usi(x.move))+","+json::quote(hand.empty() ? "-" : hand)+"]";
+        });
+        s += ",\"region\":"+array(r.region.nodes,[&](const Region::Node& n) {
+            string pos = sfen_text(n.board,n.turn,1);
+            if (root.flipped) pos = straight(turned(pos));
+            pos.resize(pos.rfind(' '));
+            string t = "{\"pos\":"+json::quote(pos)+",\"or\":"+text(n.turn==Attack)+",\"plies\":"+to_string(n.plies)+
+                       ",\"amari\":"+text(n.amari)+",\"clean\":"+text(n.clean)+",\"main\":"+text(n.main)+",\"moves\":"+edges(n);
+            if (n.edges.empty()) {
+                const auto hand = hand_text(n.board.hand[Attack],!root.flipped);
+                t += ",\"hand\":"+json::quote(hand.empty() ? "-" : hand);
+            }
+            if (q.ask.replies && n.turn==Defend)
+                t += ",\"futile\":"+array(n.futile,[&](Move m) { return json::quote(root.usi(m)); });
+            return t+"}";
+        });
+    } else if (q.ask.region && r.verdict==Reply::Mate)
+        s += ",\"regionReason\":"+json::quote(root.turn==Defend ? "defence root" : !r.region.reason.empty() ? r.region.reason : "no shortest length");
+    if (q.recapture) s += ",\"recaptures\":"+to_string(switches.recaptures);
     s += why(r);
     if (q.ask.keep) s += ",\"tableKept\":"+string(text(r.kept));
     return s;

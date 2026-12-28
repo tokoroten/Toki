@@ -491,9 +491,11 @@ struct TrialBudget {
 // Score increases with the defender's success. A surplus wins ties
 // for the attacker. No floating point or negative fractional plies.
 constexpr int Infinity = 30000;
-constexpr int score(int plies, bool surplus = false) { return 2*plies - int(surplus); }
+inline int score(int plies, bool surplus = false) {
+    return 2*plies - int(surplus && !switches.plain_length);
+}
 constexpr int length(int v) { return (v+1)/2; }
-constexpr int ending(const Board& b) { return b.hand[Attack] ? -1 : 0; }
+inline int ending(const Board& b) { return b.hand[Attack] && !switches.plain_length ? -1 : 0; }
 
 // After the original checker takes a blocking drop next to the king,
 // the king may be able to take it back. A short recapture variation

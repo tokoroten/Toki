@@ -10,6 +10,17 @@
 #include <string_view>
 
 namespace tsume {
+// TSUME fork: variations of the rule on futile interpositions. All false is
+// upstream's rule. They hold for the whole process, and Session sets them
+// before each question.
+struct RuleSwitches {
+    bool plain_length = false;    // a surplus never decides between equal lengths
+    bool moves_block = false;     // a board piece that interposes is always a reply
+    bool no_recapture = false;    // no exception for a short recapture by the king
+    std::uint64_t recaptures = 0; // how often that exception applied
+};
+inline RuleSwitches switches;
+
 
 // Sente always attacks. Gote always defends, including at a white root.
 enum Side : int { Attack = 0, Defend = 1 };
@@ -176,7 +187,7 @@ struct Board {
     // Precondition: m is a legal evasion. Test the square against all
     // legal drops, even ones that may subsequently be judged futile.
     bool lone_interposition(Move m) const {
-        return m.interposes() && !can_block_by_drop(m.to());
+        return m.interposes() && !switches.moves_block && !can_block_by_drop(m.to());
     }
     // Return the pre-move king flights through 'flights' when the list
     // is large enough for the shared attack map. Otherwise set it to 0.

@@ -1,5 +1,9 @@
 #include "session.hpp"
 #include "../engine.hpp"
+#include <algorithm>
+#include <map>
+#include <numeric>
+#include <tuple>
 
 namespace tsume {
 using namespace search;
@@ -43,6 +47,7 @@ bool Session::prepare(const Board& pos, const Ask& ask) {
     Limits limits{ask.nodes,0,nullptr};
     const Rules rules = ask.rule==RuleF::None ? Rules::Legal : Rules::Tsume;
     proof = std::make_unique<Proof>();
+    switches = ask.rule==RuleF::None ? RuleSwitches{} : ask.switches;
     const bool keep = engine && ask.keep && ask.rule==RuleF::None && last==RuleF::None;
     if (!keep) {
         engine.reset();
@@ -169,7 +174,7 @@ bool Session::replay(Board b, Side turn, const std::vector<Move>& line, RuleF ru
         turn = other(turn);
     }
     if (turn!=Defend || !b.checkers(Defend)) return false;
-    return !b.has_evasion() || (rule==RuleF::Toki && engine->can(b,Defend,ending(b),0));
+    return !b.has_evasion() || (rule!=RuleF::None && engine->can(b,Defend,ending(b),0));
 }
 
 void Session::line(const Board& pos, Side turn, const Ask& ask, Reply& reply) {
@@ -222,6 +227,124 @@ void Session::line(const Board& pos, Side turn, const Ask& ask, Reply& reply) {
     });
 }
 
+// The replies at a defence root whose shortest mate is known. A reply counts
+// among the longest if it is effective and holds out for that length.
+void Session::sort_replies(const Board& pos, Reply& reply) {
+    auto& e = *engine;
+    const int value = score(int(reply.pv.size()));
+    e.archive.enabled = false;
+    reply.replies.reason = attempt([&] {
+        MoveList moves;
+        pos.generate(Defend,moves);
+        for (Move m : moves) {
+            Board b = pos;
+            if ((m.is_drop() || b.lone_interposition(m)) && e.futile(b,m,value)) {
+                reply.replies.futile.push_back(m);
+                continue;
+            }
+            b = pos;
+            b.play(Defend,m);
+            if (!e.can(b,Attack,value-2,0)) throw Stop{"effective reply is too long"};
+            if (!e.can(b,Attack,value-3,0)) reply.replies.longest.push_back(m);
+        }
+        reply.replies.known = true;
+    });
+}
+
+namespace {
+constexpr int RegionCap = 200'000;
+
+// USI order with the promotion before the same move without it.
+std::pair<std::string,bool> line_key(Move m) {
+    auto s = m.usi();
+    const bool plain = s.back()!='+';
+    if (!plain) s.pop_back();
+    return {s,plain};
+}
+}  // namespace
+
+// Lengths strictly decrease along the edges, so the nodes in order of their
+// length are also in order of dependence.
+void Session::walk_region(const Board& pos, const Ask& ask, Reply& reply) {
+    auto& e = *engine;
+    auto& r = reply.region;
+    e.archive.enabled = false;
+    e.budget.limits.nodes = ask.nodes ? e.budget.stats.nodes+ask.nodes : 0;
+    r.reason = attempt([&] {
+        std::map<std::tuple<Key,Hand,int>,int> known;
+        auto enter = [&](const Board& b, Side turn, int plies) {
+            auto [it,fresh] = known.try_emplace({position_key(b.key,turn),b.hand[Attack],plies},int(r.nodes.size()));
+            if (fresh) {
+                if (r.nodes.size()>=RegionCap) throw Stop{"wide tree"};
+                r.nodes.push_back({b,turn,plies,false,false,false,{},{}});
+            }
+            return it->second;
+        };
+        enter(pos,Attack,int(reply.pv.size()));
+        for (int i=0; i<int(r.nodes.size()); ++i) {
+            Board b = r.nodes[i].board;
+            const Side turn = r.nodes[i].turn;
+            const int plies = r.nodes[i].plies, value = score(plies);
+            for (Move m : e.optimal_moves(b,turn,value)) {
+                Board child = r.nodes[i].board;
+                child.play(turn,m);
+                const int to = enter(child,other(turn),plies-1);
+                r.nodes[i].edges.push_back({m,to});
+            }
+            if (plies && r.nodes[i].edges.empty()) throw Stop{"no principal move"};
+            if (ask.replies && turn==Defend) {
+                MoveList moves;
+                b.generate(Defend,moves);
+                for (Move m : moves) {
+                    Board copy = r.nodes[i].board;
+                    if (m.is_drop() && e.futile(copy,m,value)) r.nodes[i].futile.push_back(m);
+                }
+            }
+        }
+        std::vector<int> order(r.nodes.size());
+        std::iota(order.begin(),order.end(),0);
+        std::stable_sort(order.begin(),order.end(),[&](int a, int b) { return r.nodes[a].plies<r.nodes[b].plies; });
+        // An equally long defence that leaves the attacker a piece is only a
+        // variation, unless every one of them does.
+        auto candidate = [&](const Region::Node& n, const Region::Edge& x) {
+            return n.turn==Attack || n.amari || !r.nodes[x.to].amari;
+        };
+        for (int i : order) {
+            auto& n = r.nodes[i];
+            auto amari = [&](const Region::Edge& x) { return r.nodes[x.to].amari; };
+            auto clean = [&](const Region::Edge& x) { return r.nodes[x.to].clean; };
+            if (n.edges.empty()) {
+                n.amari = n.board.hand[Attack]!=0;
+                n.clean = !n.amari;
+            } else if (n.turn==Attack) {
+                n.amari = std::any_of(n.edges.begin(),n.edges.end(),amari);
+                n.clean = std::any_of(n.edges.begin(),n.edges.end(),clean);
+            } else {
+                n.amari = std::all_of(n.edges.begin(),n.edges.end(),amari);
+                n.clean = std::all_of(n.edges.begin(),n.edges.end(),
+                                      [&](const Region::Edge& x) { return !candidate(n,x) || clean(x); });
+            }
+        }
+        r.nodes[0].main = true;
+        for (auto it=order.rbegin(); it!=order.rend(); ++it) {
+            const auto& n = r.nodes[*it];
+            if (n.main) for (const auto& x : n.edges)
+                if (candidate(n,x)) r.nodes[x.to].main = true;
+        }
+        for (int at=0; !r.nodes[at].edges.empty();) {
+            const auto& n = r.nodes[at];
+            const Region::Edge* best = nullptr;
+            for (const auto& x : n.edges)
+                if (candidate(n,x) && r.nodes[x.to].clean==n.clean &&
+                    (!best || line_key(x.move)<line_key(best->move))) best = &x;
+            if (!best) throw Stop{"no principal move"};
+            r.line.push_back(best->move);
+            at = best->to;
+        }
+        r.known = true;
+    });
+}
+
 Reply Session::ask(const Board& pos, Side turn, const Ask& ask) {
     Reply reply;
     if (turn==Defend) {
@@ -232,7 +355,7 @@ Reply Session::ask(const Board& pos, Side turn, const Ask& ask) {
         }
         if (!pos.has_evasion()) {
             reply.verdict = Reply::Mate;
-            reply.complete = reply.minimal = true;
+            reply.complete = reply.minimal = reply.replies.known = true;
             return reply;
         }
     }
@@ -240,6 +363,8 @@ Reply Session::ask(const Board& pos, Side turn, const Ask& ask) {
         reply.kept = prepare(pos,ask);
         reply.reason = attempt([&] { prove(pos,turn,ask,reply); });
         if (reply.verdict==Reply::Mate) line(pos,turn,ask,reply);
+        if (ask.region && turn==Attack && reply.minimal) walk_region(pos,ask,reply);
+        if (ask.replies && turn==Defend && reply.minimal) sort_replies(pos,reply);
         reply.nodes = engine->budget.stats.nodes;
         if (reply.reason=="memory" || reply.line_reason=="memory") engine.reset();
     } catch (const std::bad_alloc&) {

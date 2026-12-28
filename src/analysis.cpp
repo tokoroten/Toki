@@ -69,6 +69,12 @@ int distant_pawn(const Board& b, const MoveList& moves, int regular) {
 }
 
 int round_limit(int limit, Side turn) {
+    if (switches.plain_length) {
+        // Every score is even here, so an odd limit admits nothing more
+        // than the even one below it.
+        int plies = limit>=0 ? limit/2 : 0;
+        return score((plies&1)!=(turn==Attack) ? plies-1 : plies);
+    }
     // Normalise to a possible last score. At an attacking node a terminal
     // ply count is odd. At a defending node it is even (possibly zero).
     int plies = (limit+1)/2;
@@ -100,8 +106,9 @@ int bound(Value v) { return int(v.len)-1; }
 }
 
 Value Solver::Impl::at_limit(Key key, Hand h, Side turn, int limit, PN pn, PN dn) {
-    if (limit < (turn == Attack ? 1 : h ? -1 : 0))
-        return above(turn == Attack ? 1 : h ? -1 : 0);
+    const int least = h && !switches.plain_length ? -1 : 0;
+    if (limit < (turn == Attack ? 1 : least))
+        return above(turn == Attack ? 1 : least);
     if (history.verified && history.end>=0) {
         int suffix = history.suffix(key,h);
         if (suffix>=0) {
@@ -392,6 +399,7 @@ Value Solver::Impl::bounded(Board& b, int limit, int ply, PN thp, PN thd, int ba
                            StateKey parent) {
     constexpr bool attacking = S == Attack;
     constexpr auto them = other(S);
+    if (switches.plain_length) limit = round_limit(limit,S);
     auto start = budget.stats.nodes;
     budget.visit(ply,&b);
     ++budget.stats.bounded;
@@ -1256,6 +1264,7 @@ bool Solver::Impl::prior_within(Board& b, const MoveList& moves, int square, int
 // (including both plies) and an ordinary neutral take for the square.
 bool Solver::Impl::short_recapture(Board& root, const MoveList& original, Move drop,
                                     int low, int high, int limit, int ply) {
+    if (switches.no_recapture) return false;
     limit = round_limit(limit,Defend);
     const int n = length(limit);
     if (n<4 || high<score(n,true) || distance(root.king[Defend],drop.to())!=1) return false;
@@ -1317,6 +1326,7 @@ bool Solver::Impl::short_recapture(Board& root, const MoveList& original, Move d
                         // and any requirement of a surplus at n plies.
                         b.undo(Attack,take);
                         if (can(b,Attack,score(n)-2,ply+1)) return false;
+                        ++switches.recaptures;
                         return true;
                     }
                 }
