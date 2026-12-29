@@ -17,6 +17,7 @@ struct RuleSwitches {
     bool plain_length = false;    // a surplus never decides between equal lengths
     bool moves_block = false;     // a board piece that interposes is always a reply
     bool no_recapture = false;    // no exception for a short recapture by the king
+    bool pawn_mate = false;       // mate by a pawn drop is legal, for both sides
     std::uint64_t recaptures = 0; // how often that exception applied
 };
 inline RuleSwitches switches;
@@ -280,6 +281,8 @@ struct Board {
         hand[Attack] += unit(p);
     }
 
+    // Would a pawn dropped there mate the other king?
+    bool pawn_mate(Side s, int dst) const;
 private:
     void toggle(Side s, int p, int sq) {
         Bits b = bit(sq);
@@ -294,7 +297,6 @@ private:
         cell[sq] = std::uint8_t(piece(s,p));
         if (p == King) king[s] = sq;
     }
-    bool pawn_mate(Side s, int dst) const;
     bool can_block_by_drop(int to) const;
     template<bool Any> bool nonking_evasions(MoveList* list, Hand reserve, bool interpose = true,
                                              bool near_first = false) const;

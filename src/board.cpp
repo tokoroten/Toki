@@ -338,7 +338,7 @@ void Board::checks(MoveList& list) const {
             Bits dest = target[p] & ~occupied & valid[p];
             while (dest) {
                 int t = pop(dest);
-                if (p == Pawn && (!can_drop(Attack,p,t) || pawn_mate(Attack,t))) continue;
+                if (p == Pawn && (!can_drop(Attack,p,t) || (!switches.pawn_mate && pawn_mate(Attack,t)))) continue;
                 list.add(Move::drop(p,t));
             }
         }
@@ -371,7 +371,7 @@ bool Board::can_block_by_drop(int to) const {
     Hand reserve = hand[Defend];
     for (int p=Rook; p>=Pawn; --p) {
         if (!(reserve & field(p)) || !can_drop(Defend,p,to)) continue;
-        if (p==Pawn && to+9==king[Attack] && king[Attack]!=None && pawn_mate(Defend,to)) continue;
+        if (p==Pawn && to+9==king[Attack] && king[Attack]!=None && !switches.pawn_mate && pawn_mate(Defend,to)) continue;
         return true;
     }
     return false;
@@ -399,7 +399,7 @@ bool Board::nonking_evasions(MoveList* list, Hand reserve, bool interpose, bool 
     };
     auto drop_at = [&](int p, int t) {
         if (p == Pawn && (!can_drop(Defend,p,t) ||
-            (king[Attack] != None && t+9 == king[Attack] && pawn_mate(Defend,t))))
+            (king[Attack] != None && t+9 == king[Attack] && !switches.pawn_mate && pawn_mate(Defend,t))))
             return false;
         if constexpr (Any) return true;
         list->add(Move::drop(p,t));
@@ -502,7 +502,7 @@ Move Board::mate_one(const MoveList& list, Bits* out_flights) {
     MateFlights test(*this,list.size>=4);
     if (out_flights) *out_flights = test.flights;
     for (Move m : list) {
-        if (m.is_drop() && m.before == Pawn) continue;
+        if (m.is_drop() && m.before == Pawn && !switches.pawn_mate) continue;
         if (test.escapes(m)) continue;
         if ((hand[Defend] & (field(Silver)|field(Gold)|field(Bishop)|field(Rook))) &&
             between[k][m.to()] && (m.is_drop() || !((ortho[k]|diag[k])&square_bits[m.from()]))) {
@@ -847,7 +847,7 @@ bool no_last_check(Board& b, bool surplus) {
     b.generate(Attack,checks);
     MateFlights test(b,true);
     for (Move x : checks) {
-        if ((x.is_drop() && x.before==Pawn) || test.escapes(x)) continue;
+        if ((x.is_drop() && x.before==Pawn && !switches.pawn_mate) || test.escapes(x)) continue;
         if (surplus && !b.hand_after(Attack,x)) continue;
         b.play(Attack,x);
         bool escapes = b.has_evasion(false,false);
@@ -908,6 +908,11 @@ bool no_direct_mate(Board& b, bool surplus) {
             int t = pop(v);
             if (!(between[k][t]&b.occupied) && mates(Move::drop(p,t))) return false;
         }
+    }
+    if (switches.pawn_mate) [[unlikely]] {
+        const int t = k+9;
+        if ((h&field(Pawn)) && !(surplus && h==unit(Pawn)) && t<81 && (dst[Pawn]&empty&bit(t)) &&
+            b.can_drop(Attack,Pawn,t) && mates(Move::drop(Pawn,t))) return false;
     }
     Bits free = surplus && !h ? b.side[Defend] : ~b.side[Attack];
     for (Bits v=b.side[Attack]; v;) {
@@ -1153,7 +1158,7 @@ Move Board::parse_move(Side turn, std::string_view name) const {
             !number(hand[turn],int(p)) || !can_drop(turn,int(p),t)) return invalid();
         auto enemy = king[other(turn)];
         if (p==Pawn && enemy!=None && (step[piece(turn,Pawn)][t]&bit(enemy)) &&
-            pawn_mate(turn,t)) return invalid();
+            !switches.pawn_mate && pawn_mate(turn,t)) return invalid();
         m = Move::drop(int(p),t);
     } else {
         int s = sq(name[0],name[1]);

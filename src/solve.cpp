@@ -1,4 +1,5 @@
 #include "engine.hpp"
+#include "pawn_route.hpp"
 
 namespace tsume {
 using namespace search;
@@ -139,6 +140,36 @@ bool repeated_gains(Board b, Side turn, std::span<const Move> path) {
     return false;
 }
 }  // namespace
+
+// Only for information, after the best line was found. The second engine
+// plays the same game with mate by a pawn drop allowed.
+void Solver::find_pawn_route(Impl& e, const Board& pos, const Options& opt, Limits limits, Analysis& answer) {
+    const auto& line = answer.line.pv;
+    std::vector<PawnRoute::Node> nodes;
+    Board b = pos;
+    for (int i=0; i<int(line.size()); ++i) {
+        const Side turn = i%2 ? Defend : Attack;
+        if (turn==Attack) nodes.push_back({b,i+1,int(line.size())-i,{line[i]}});
+        b.play(turn,line[i]);
+    }
+    if (limits.millis) limits.millis = std::max<std::int64_t>(1,limits.millis-std::int64_t(e.budget.snapshot().ms));
+    auto& found = answer.pawn_route.emplace();
+    Impl free(opt.hash);
+    free.start(pos,limits,true,e.rules);
+    PawnRoute route(e,free,5'000'000);
+    try {
+        route.find(nodes,int(line.size()));
+    } catch (Stop stop) {
+        // Running out of time here leaves the solution as it is.
+        if (std::string_view(stop.reason)!="time" && std::string_view(stop.reason)!="stop") throw;
+        return;
+    }
+    found.complete = route.complete;
+    if (route.length && !route.line.empty()) {
+        found.ply = nodes[route.node].ply;
+        found.line = std::move(route.line);
+    } else if (route.length) found.complete = false;
+}
 
 Analysis Solver::run(const Board& pos, Side first, std::span<const Board> prefix,
                      const Options& opt, Limits limits, const Reporter& report, Previous* previous) {
@@ -448,6 +479,11 @@ Analysis Solver::run(const Board& pos, Side first, std::span<const Board> prefix
             if (opt.thematic && analyze && !result.partial_duals) {
                 phase = Phase::Finishing;
                 e.explain_blocks(pos,first,limit,result);
+            }
+            if (opt.pawn_route && !opt.historical && !opt.thematic && result.exact && first==Attack && prefix.empty()) {
+                phase = Phase::Finishing;
+                e.history.reset();
+                find_pawn_route(e,pos,opt,limits,result);
             }
         }
     } catch (Stop stop) {

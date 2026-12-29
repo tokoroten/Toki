@@ -146,7 +146,19 @@ Value Solver::Impl::probe(Key key, Hand h, int ply, PN pn, PN dn) {
             !(u.mate() && !u.hi && transfer_prefix_wins())) continue;
         if (u.mate() ? covers(h,u.hand) : covers(u.hand,h)) {
             if (u.conditional() && (u.hi >= ply || path.data[u.hi].id != e.anchor())) continue;
-            if (u.nomate()) return u;
+            if (u.nomate()) {
+                // A win and a loss for the same hands, whatever the path.
+                if (u.independent_loss()) {
+                    if (v.mate() && !v.hi) [[unlikely]] throw Stop{"inconsistent proof"};
+                    for (unsigned rest=matches&(matches-1); rest; rest &= rest-1) {
+                        auto other = bucket.read(std::countr_zero(rest));
+                        if (other.type()!=Slot::Win) continue;
+                        auto w = other.read();
+                        if (!w.hi && covers(h,w.hand)) [[unlikely]] throw Stop{"inconsistent proof"};
+                    }
+                }
+                return u;
+            }
             if (!v.mate() || u.len < v.len) v = u;
         }
     }
@@ -182,6 +194,10 @@ void Solver::Impl::save(Key key, const Value& v, int ply, std::uint64_t effort) 
             } else if (e.type()==Slot::Loss && v.nomate()) {
                 if (covers(e.hand(),v.hand)) return;
                 if (covers(v.hand,e.hand())) { target=i; break; }
+            } else if (e.type()==Slot::Win ? !v.len && !e.read().hi && covers(v.hand,e.hand()) :
+                       e.type()==Slot::Loss && !v.hi && !e.length() && covers(e.hand(),v.hand)) {
+                // One says win, the other loss, for the same hands.
+                throw Stop{"inconsistent proof"};
             } else if (e.type()==Slot::Open &&
                        (v.mate() ? covers(e.hand(),v.hand) : covers(v.hand,e.hand()))) {
                 target = i;

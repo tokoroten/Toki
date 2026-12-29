@@ -69,6 +69,7 @@ int distant_pawn(const Board& b, const MoveList& moves, int regular) {
 }
 
 int round_limit(int limit, Side turn) {
+    if (limit<0) return turn==Attack ? score(-1) : limit; // no mate is that short
     if (switches.plain_length) {
         // Every score is even here, so an odd limit admits nothing more
         // than the even one below it.
@@ -141,7 +142,11 @@ Value Solver::Impl::at_limit(Key key, Hand h, Side turn, int limit, PN pn, PN dn
         return v;
     }
     auto u = probe(key,h,0,pn,dn);
-    if (u.nomate()) return above(Infinity,u.best);
+    if (u.nomate()) {
+        if (found && tag==h && e.high<Infinity && u.independent_loss() && !history.restricted()) [[unlikely]]
+            throw Stop{"inconsistent proof"};
+        return above(Infinity,u.best);
+    }
     if (u.mate()) {
         auto high = score(u.len,h != u.hand);
         if (high <= limit) return below(high,u.best);
@@ -173,7 +178,7 @@ void Solver::Impl::store_limit(Key key, Hand h, int limit, const Value& v, std::
         e.pn = v.pn;
         e.dn = v.dn;
     }
-    assert(e.low <= e.high);
+    if (e.low>e.high) [[unlikely]] throw Stop{"inconsistent proof bounds"};
 }
 
 // Ask whether the attacker can win at all without returning to the
@@ -239,7 +244,7 @@ bool Solver::Impl::requires_return(Board b, StateKey target, Value proof, int li
 // defender has no pieces in hand.
 Value Solver::Impl::last_check(Board& b, const MoveList& checks, int limit, int ply) {
     for (Move m : checks) {
-        if (m.is_drop() && m.before==Pawn) continue; // uchifuzume
+        if (m.is_drop() && m.before==Pawn && !switches.pawn_mate) continue; // uchifuzume
         int value = score(1,b.hand_after(Attack,m)!=0);
         if (value>limit) continue;
         b.play(Attack,m);

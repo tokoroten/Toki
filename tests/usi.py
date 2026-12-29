@@ -211,7 +211,7 @@ def test(e):
     e.send("usi")
     hello = e.until("usiok")
     assert "id name Toki\nid author Toki Onjoji" in hello
-    assert hello.count("option name ") == 7
+    assert hello.count("option name ") == 8
     assert "USI_Hash type spin default 128 min 64 max 2048" in hello
     assert "OPTIMAL_MODE type check default true" in hello
     assert "OPTIMAL_LIMIT type spin default 17" in hello

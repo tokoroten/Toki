@@ -16,7 +16,7 @@ add_executable(toki
     src/dfpn.cpp src/proof.cpp src/analysis.cpp src/verify.cpp src/retraces.cpp
     src/detour.cpp src/pawn_return.cpp src/line_bounds.cpp src/escape_set.cpp
     src/resistance_set.cpp src/split.cpp src/seed.cpp
-    src/lance_file.cpp src/diagonal.cpp)
+    src/lance_file.cpp src/diagonal.cpp src/pawn_route.cpp)
 target_compile_features(toki PRIVATE cxx_std_20)
 target_link_libraries(toki PRIVATE Threads::Threads)
 target_compile_options(toki PRIVATE -Wall -Wextra)

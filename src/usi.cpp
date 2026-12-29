@@ -85,6 +85,7 @@ void option(Options& opt, std::istream& in) {
     if (key=="DUAL_LIMIT") opt.dual_limit = std::min(integer(arg),9999);
     if (key=="THEMATIC_MODE") opt.thematic = flag();
     if (key=="HISTORICAL_MODE") opt.historical = flag();
+    if (key=="PAWN_ROUTE_MODE") opt.pawn_route = flag();
 }
 
 struct Request {
@@ -431,6 +432,22 @@ class Engine {
             else if (a.check.verdict==Verdict::Incomplete) comment("完全性検査の結果は不完全作です。");
             else comment("完全性は未確定です。");
         }
+        if (a.pawn_route) {
+            const auto& route = *a.pawn_route;
+            if (!route.line.empty()) {
+                Board b = start.board;
+                Line main(a.line.pv);
+                for (int i=0; i<route.ply-1; ++i) b.play(i%2 ? Defend : Attack,main[i]);
+                string s = to_string(route.ply)+"手目 "+japanese(Attack,route.line.front(),&b);
+                const int last = route.ply+int(route.line.size())-1;
+                for (int i=0; i+1<int(route.line.size()); ++i) b.play(i%2 ? Defend : Attack,route.line[i]);
+                if (last==route.ply) s += " が打歩詰";
+                else s += " なら"+to_string(last)+"手目 "+japanese(Attack,route.line.back(),&b)+
+                          (route.line.back().is_drop() && route.line.back().before==Pawn ? " が打歩詰" : " まで");
+                comment("打歩詰の打開　"+s);
+            } else if (route.complete) comment("打歩詰の打開なし");
+            if (!route.complete) comment("打歩詰の打開は検査が完了していません。");
+        }
     }
 
     void search(const Position& p, const Options& options, const Request& req) {
@@ -541,7 +558,8 @@ public:
                          "option name COMPLETE_MODE type check default false\n"
                          "option name DUAL_LIMIT type spin default 0 min 0 max 9999\n"
                          "option name THEMATIC_MODE type check default false\n"
-                         "option name HISTORICAL_MODE type check default false\nusiok");
+                         "option name HISTORICAL_MODE type check default false\n"
+                         "option name PAWN_ROUTE_MODE type check default false\nusiok");
                 } else if (command=="isready") send("readyok");
                 else if (command=="setoption") option(opt,in);
                 else if (command=="position") {

@@ -122,6 +122,7 @@ struct Options {
     bool optimal = true;
     int limit = 17;
     bool complete = false, thematic = false, historical = false;
+    bool pawn_route = false;
     int dual_limit = 0;
 };
 struct Analysis {
@@ -141,6 +142,8 @@ struct Analysis {
     std::optional<std::vector<Finish>> finishes;
     struct Change { int ply, rejoin, before, after; };
     std::vector<Change> changes;
+    struct PawnRoute { int ply = 0; std::vector<Move> line; bool complete = false; }; // line is empty if there is none
+    std::optional<PawnRoute> pawn_route;
 };
 enum class Phase { Solving, Optimizing, Historical, Verifying, Finishing };
 using Reporter = std::function<void(Phase, const Stats&, const Progress&, std::span<const Move>, const Analysis&)>;
@@ -156,7 +159,10 @@ public:
 private:
     friend class Session; // src/tsume: the JSON lines front end
     friend class TreeBuilder;
+    friend class IdleSearch; // idle.cpp
+    friend class PawnRoute;
     struct Impl;
+    static void find_pawn_route(Impl&, const Board&, const Options&, Limits, Analysis&);
     std::unique_ptr<Impl> impl_;
 };
 }  // namespace tsume

@@ -1088,6 +1088,11 @@ struct Solver::Impl {
     std::uint16_t hint(const Board&, Side);
     search::Value raw_value(const Board&, Side);
     bool futile(Board&, Move, int upper);
+    // Any reply: is it an interposition, by a drop or by a man on the
+    // board, which does not count at a mate of this value?
+    bool useless(Board b, Move reply, int value) {
+        return (reply.is_drop() || reply.interposes()) && futile(b,reply,value);
+    }
     bool futile(Board&, Move, int upper, bool& whole_square);
     enum class Continuation { CommonFinish, CommonPath, SameMoves, Join, JoinAll };
     bool same_continuation(Board&, Board&, Side, int value, int ply,
