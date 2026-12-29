@@ -25,7 +25,9 @@ std::array<int,King> men(const Board& b) {
 }
 
 void set_switches(const Ask& ask) {
+    const auto used = switches.recaptures;
     switches = ask.rule==RuleF::None ? RuleSwitches{} : ask.switches;
+    switches.recaptures = used;
     switches.pawn_mate = ask.switches.pawn_mate;
 }
 }  // namespace
@@ -266,9 +268,9 @@ void Session::walk_region(const Board& pos, const Ask& ask, Reply& reply) {
     e.archive.enabled = false;
     e.budget.limits.nodes = ask.nodes ? e.budget.stats.nodes+ask.nodes : 0;
     r.reason = attempt([&] {
-        std::map<std::tuple<Key,Hand,int>,int> known;
+        std::map<std::tuple<Key,Key,Hand,int>,int> known;
         auto enter = [&](const Board& b, Side turn, int plies, int value) {
-            auto [it,fresh] = known.try_emplace({position_key(b.key,turn),b.hand[Attack],plies},int(r.nodes.size()));
+            auto [it,fresh] = known.try_emplace({position_key(b.key,turn),second_key(b),b.hand[Attack],plies},int(r.nodes.size()));
             if (fresh) {
                 if (r.nodes.size()>=ask.region_max) throw Stop{"wide region"};
                 r.nodes.push_back({b,turn,plies,value,false,false,false,{},{}});
@@ -380,9 +382,13 @@ Reply Session::ask(const Board& pos, Side turn, const Ask& ask) {
         }
         if (ask.replies && turn==Defend && reply.minimal) sort_replies(pos,reply);
         reply.nodes = engine->budget.stats.nodes;
-        if (reply.reason=="memory" || reply.line_reason=="memory") engine.reset();
+        // Give everything back, the second engine included.
+        for (const auto* why : {&reply.reason,&reply.line_reason,&reply.region.reason,&reply.route.reason,
+                                &reply.idle.reason,&reply.tree.reason,&reply.replies.reason,&reply.any.reason})
+            if (*why=="memory") { engine.reset(); side.reset(); }
     } catch (const std::bad_alloc&) {
         engine.reset();
+        side.reset();
         reply = {};
         reply.reason = "memory";
     } catch (Stop stop) {
@@ -391,11 +397,13 @@ Reply Session::ask(const Board& pos, Side turn, const Ask& ask) {
         reply.reason = stop.reason;
         if (engine) reply.nodes = engine->budget.stats.nodes;
         engine.reset();
-    } catch (const std::exception& ex) {
+        side.reset();
+    } catch (const std::exception& ex) { // Contradiction, too
         reply = {};
         reply.verdict = Reply::Error;
         reply.reason = ex.what();
         engine.reset();
+        side.reset();
     }
     return reply;
 }

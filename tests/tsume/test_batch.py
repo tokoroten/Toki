@@ -298,6 +298,52 @@ def material():
           if (x['verdict'], length(x)) != (y['verdict'], length(y)) and 'unknown' not in (x['verdict'], y['verdict'])], len(chain))
 
 
+def two_kings():
+    """With a king of the attacker's own, a mate by a pawn drop is legal for the defender, too, under ufz=allow. So "nomate"
+    there says nothing about the real rules. The flaws are judged by the real rules."""
+    board = '5k3/4p2PB/5NKlr/5LLLB/9/9/9/9/9 b p 1'
+    base = {'sfen': board, 'listMoves': True}
+    real, free, after, loose = ask([base, {**base, 'ufz': 'allow'}, {**base, 'moves': ['1b2c']}, {**base, 'moves': ['1b2c'], 'ufz': 'allow'}])
+    wrong = [] if (real['verdict'], free['verdict'], after['verdict'], loose['verdict']) == ('mate', 'nomate') * 2 else [real, free]
+    wrong += [(after, loose)] * ((after['rootMoves'], loose['rootMoves']) != (['1c2c'], ['1c2c', 'P*3b']))
+    x, = ask([{'sfen': board, 'rulef': 'tsume', 'post': 'MinLength', 'region': True, 'yozume': True, 'hasYozume': True}])
+    y, = ask([{'sfen': board, 'multipv': 'all'}])
+    first = x['region'][0]
+    listed = {m['move'] for m in x['yozume'][0]['mates']} | {m for m, _ in first['moves']}
+    wrong += [x] * (x['hasYozume'] != 'yes' or listed != {m['move'] for m in y['mates']})
+    check('two kings', wrong, 5)
+
+
+def missing():
+    """Men left out of the diagram are counted, and what depends on all of them is refused."""
+    whole, bare = '9/9/5BNk1/5G3/6S2/9/9/9/7B1 b 2r3g3s3n4l18p 1', '9/9/5BNk1/5G3/6S2/9/9/9/7B1 b - 1'
+    rule = {'rulef': 'tsume', 'post': 'MinLength'}
+    a = ask([{'sfen': whole, **rule, 'inert': True}, {'sfen': bare}, {'sfen': bare, **rule, 'inert': True}, {'sfen': bare, **rule, 'screen': True},
+             {'sfen': bare, 'multipv': 'all'}, {'sfen': bare, 'checkDepth': 9}, {'sfen': '8k/9/7G1/9/9/9/9/9/8K b G2r2b2g4s4n4l18p 1'}])
+    wrong = [] if [x.get('menMissing') for x in a] == [None, 33, None, None, 33, 33, None] else [a]
+    wrong += [a[0]] * (a[0]['inert'] != [{'square': '2i', 'piece': 'bB'}])
+    wrong += [x for x in a[2:4] if x['verdict'] != 'error' or '33 missing' not in x['error']]
+    check('men missing from the diagram', wrong, len(a))
+
+
+def reasons():
+    """What was left out says why, and a count over the question reaches the answer."""
+    wrong, all_ = [], {'yozume': True, 'hasYozume': True, 'inert': True, 'ufzRoute': True}
+    names = {'yozume': 'yozumeReason', 'hasYozume': 'hasYozumeReason', 'inert': 'inertReason', 'ufzRoute': 'ufzRouteReason'}
+    rule = {'rulef': 'tsume', 'post': 'MinLength'}
+    # A gold is left over.
+    x, y = ask([{'sfen': '4k4/9/4P4/9/9/9/9/9/9 b 2G2r2b2g4s4n4l17p 1', **rule, **all_, **extra} for extra in ({'screen': True}, {})])
+    wrong += [x] * (x['flaw'] != 'amari' or any(k in x or x.get(r) != 'flawed' for k, r in names.items()))
+    wrong += [y] * (any(k not in y or r in y for k, r in names.items()))
+    for x in ask([{'sfen': r, **rule, **all_, 'screen': True, 'nodes': n} for r in rows_small() for n in (30, 3000)]):
+        if x['verdict'] == 'mate':
+            wrong += [(k, x) for k, r in names.items() if (k in x) == (x.get(r) in ('flawed', 'no region')) or k not in x and r not in x]
+            wrong += [x] * ('flaw' not in x or 'regionReason' in x and x['flaw'] != 'open')
+    x, y = ask([{'sfen': RECAPTURE[0][0], **rule, 'shortRecapture': s} for s in (True, False)])
+    wrong += [(x, y)] * (not x['recaptures'] or y['recaptures'])
+    check('reasons and counts', wrong, len(x))
+
+
 def rows_small():
     return [r['sfen'] for r in figures[:60]]
 
@@ -348,15 +394,23 @@ def routes():
         if got != want or t['has'] != bool(want) or not t['complete'] or plies and x['mateLen'] != plies:
             wrong.append((sfen, x['mateLen'], t))
     # Too few nodes for some question: open, and never a wrong answer.
-    small = [(s, n) for s, _, _ in ROUTES for n in (3, 10, 30, 100, 300)]
+    small = [(s, n) for s, _, _ in ROUTES for n in (3, 10, 20, 30, 40, 60, 100, 200, 300)]
     full = {s: x['ufzRoute'] for (s, _, _), x in zip(ROUTES, ask([{'sfen': s, **rule} for s, _, _ in ROUTES]))}
     kinds = set()
     for (s, n), x in zip(small, ask([{'sfen': s, **rule, 'nodes': n} for s, n in small])):
         if 'ufzRoute' in x:
             t = x['ufzRoute']
             kinds.add((t['has'], t['complete']))
-            if t['complete'] and t != full[s] or t['has'] is None and (t['complete'] or t['route']):
+            r, f = t['route'] or {}, full[s]['route'] or {}
+            cut = 'endsPawnDropReason' in r
+            same = {k: v for k, v in r.items() if k not in ('pv', 'endsPawnDrop', 'endsPawnDropReason')} == \
+                {k: v for k, v in f.items() if k not in ('pv', 'endsPawnDrop')} if cut else t == full[s]
+            if t['complete'] and not same or t['has'] is None and (t['complete'] or t['route']):
                 wrong.append((s, n, t))
+            # "false" is a claim about every line, null is not.
+            if r and (r['endsPawnDrop'] is None) != cut or r and r['endsPawnDrop'] is not None and t['complete'] and \
+                    r['endsPawnDrop'] != f['endsPawnDrop']:
+                wrong.append((s, n, 'endsPawnDrop', r))
     if (None, False) not in kinds:
         wrong.append(('no open answer', kinds))
     check('ufzRoute: fixed figures, and with few nodes', wrong, len(ROUTES) + len(small))
@@ -595,6 +649,7 @@ def inputs():
         q(checkDepth=0): 'bad checkDepth', q(checkLine=True): 'needs checkDepth', q(checkDepth=9, multipv='all'): 'of its own',
         q(checkDepth=9, moves=['G*1b']): 'attacker to move', q(screen=True): 'screen', q(nodes=2**63): 'bad nodes',
         q(sfen='8k/9/7G1/9/9/9/9/9/9 b G 2147483647'): 'move number', q(rulef='tsume', post='MinLength', inert=True, surplusTies=True): 'not supported', q(graph=True): 'graph needs',
+        q(rulef='tsume', post='MinLength', graph=True, shortRecapture=True): 'not supported', q(nodes=10**12 + 1): 'bad nodes',
         q(pv='canonical'): 'unknown field', q(multipv=2): 'not supported', q(post='UpperBound'): 'not supported',
         q(shortRecapture=False): None, q(rulef='tsume', shortRecapture=1): None,
         q(region=True): 'region needs', q(region=True, post='MinLength', multipv='all'): 'region needs',
@@ -665,6 +720,9 @@ region(figures)
 tree(figures)
 if FIXED:
     material()
+    two_kings()
+    missing()
+    reasons()
     rules()
     routes()
     usi()

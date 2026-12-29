@@ -78,6 +78,7 @@ struct AnyYozume {
     std::vector<Item> unknown;       // for Open: out of nodes
     std::uint64_t searched = 0;
     int questions = 0;
+    std::string reason;              // why not asked
 };
 
 // Board men which take no part in the solution, see ../idle.hpp.
@@ -101,6 +102,7 @@ struct Route {
     std::vector<Move> path, line;    // up to there, and from there to the mate (empty: could not be restored)
     std::uint64_t searched = 0;
     std::string reason;              // why not asked
+    std::string ending;              // why a line which ends in the pawn drop may have been missed
 };
 
 struct Ask {

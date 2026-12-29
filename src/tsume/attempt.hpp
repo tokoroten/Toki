@@ -16,7 +16,11 @@ inline bool resource(std::string_view reason) {
 // The rules of a question, or of a part of it, end with it.
 struct KeepSwitches {
     RuleSwitches before = switches;
-    ~KeepSwitches() { switches = before; }
+    ~KeepSwitches() {
+        const auto used = switches.recaptures; // a count over the whole question
+        switches = before;
+        switches.recaptures = used;
+    }
 };
 
 // Run one stage. A lack of resources is the stage's answer. A

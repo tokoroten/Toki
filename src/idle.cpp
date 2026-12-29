@@ -93,11 +93,11 @@ void IdleSearch::wrong_checks(const Check& at) {
 bool IdleSearch::solution() {
     // The same position can be left with a different number of plies.
     std::vector<std::tuple<Board,Side,int>> todo{{root,Attack,plies}};
-    std::set<std::tuple<Key,Hand,int>> seen;
+    std::set<std::tuple<Key,Key,Hand,int>> seen;
     while (!todo.empty() && men.idle()) {
         const auto [b,turn,left] = todo.back();
         todo.pop_back();
-        if (!seen.insert({position_key(b.key,turn),b.hand[Attack],left}).second) continue;
+        if (!seen.insert({position_key(b.key,turn),second_key(b),b.hand[Attack],left}).second) continue;
         if (seen.size()>MaxNodes) return false;
         men.see(b);
         MoveList moves;

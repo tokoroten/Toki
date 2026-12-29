@@ -65,7 +65,7 @@ bool TreeBuilder::futile(const Board& b, Move m, int plies) {
 
 int TreeBuilder::enter(const Board& b, Side turn, int left, int plies, bool& fresh) {
     // left also tells whose turn it is.
-    auto [it,added] = known.try_emplace({position_key(b.key,turn),b.hand[Attack],left},int(tree.nodes.size()));
+    auto [it,added] = known.try_emplace({position_key(b.key,turn),second_key(b),b.hand[Attack],left},int(tree.nodes.size()));
     fresh = added;
     if (!fresh) {
         ++tree.shared;

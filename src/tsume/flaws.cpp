@@ -88,7 +88,7 @@ Reply Session::mate_after(const Board& b, std::uint64_t nodes, bool fresh, bool 
     ask.only_verdict = !line;
     Reply r = side->ask(b,Defend,ask);
     // Never a mere open question: a contradiction in the search.
-    if (r.verdict==Reply::Error) throw Stop{"inconsistent proof"};
+    if (r.verdict==Reply::Error) throw Contradiction(r.reason);
     return r;
 }
 
@@ -100,10 +100,13 @@ Reply Session::mate_after(const Board& b, std::uint64_t nodes, bool fresh, bool 
 void Session::find_yozume(const Ask& ask, Reply& reply) {
     auto& any = reply.any;
     const auto& r = reply.region;
-    if (ask.first_flaw && leaves_piece(r)) return;
+    if (ask.first_flaw && leaves_piece(r)) {
+        any.reason = "flawed";
+        return;
+    }
     any.asked = true;
     std::vector<AnyYozume::Item> left;
-    std::set<std::pair<Key,Hand>> seen;
+    std::set<std::tuple<Key,Key,Hand>> seen;
     auto found = [&](const AnyYozume::Item& item) {
         any.state = AnyYozume::Yes;
         any.witness = item;
@@ -124,7 +127,7 @@ void Session::find_yozume(const Ask& ask, Reply& reply) {
         for (Move m : moves) {
             if (std::any_of(n.edges.begin(),n.edges.end(),[&](const Region::Edge& x) { return x.move==m; })) continue;
             const Board b = after(n.board,Attack,m);
-            if (seen.emplace(b.key,b.hand[Attack]).second) left.push_back({i,{m},true});
+            if (seen.emplace(b.key,second_key(b),b.hand[Attack]).second) left.push_back({i,{m},true});
         }
     }
     bool fresh = true;

@@ -7,12 +7,24 @@
 
 namespace tsume {
 namespace {
-struct Way { int node; bool on_line; std::vector<Move> path; };
+// The way there is kept as a step and the ways before it. Whole paths would
+// grow with the square of the length.
+struct Way { int node; bool on_line; int ply; int step; Move move; };
+struct Steps {
+    struct Step { int before; Move move; };
+    std::vector<Step> all;
+    std::vector<Move> path(const Way& w) const {
+        std::vector<Move> moves;
+        for (int i=w.step; i>=0; i=all[i].before) moves.push_back(all[i].move);
+        std::reverse(moves.begin(),moves.end());
+        return moves;
+    }
+};
 
 // The attacker's positions of the main region from the root down. In each
 // ply the displayed line comes first, then the order of its moves.
-std::vector<Way> attack_nodes(const Region& r) {
-    std::vector<Way> found, level{{0,true,{}}};
+std::vector<Way> attack_nodes(const Region& r, Steps& steps) {
+    std::vector<Way> found, level{{0,true,0,-1,{}}};
     while (!level.empty()) {
         std::vector<Way> next;
         std::set<int> seen;
@@ -20,16 +32,14 @@ std::vector<Way> attack_nodes(const Region& r) {
             if (!seen.insert(w.node).second) continue;
             auto follow = [&](const Way& from) {
                 const auto& n = r.nodes[from.node];
-                const auto at = from.path.size();
-                const Move shown = from.on_line && at<r.line.size() ? r.line[at] : Move{};
+                const Move shown = from.on_line && from.ply<int(r.line.size()) ? r.line[from.ply] : Move{};
                 std::vector<Way> ways;
                 for (const auto& x : n.edges) if (r.candidate(n,x)) {
-                    Way to{x.to,x.move==shown,from.path};
-                    to.path.push_back(x.move);
-                    ways.push_back(std::move(to));
+                    ways.push_back({x.to,x.move==shown,from.ply+1,int(steps.all.size()),x.move});
+                    steps.all.push_back({from.step,x.move});
                 }
                 std::sort(ways.begin(),ways.end(),[&](const Way& a, const Way& b) {
-                    return std::pair(!a.on_line,line_key(a.path.back()))<std::pair(!b.on_line,line_key(b.path.back()));
+                    return std::pair(!a.on_line,line_key(a.move))<std::pair(!b.on_line,line_key(b.move));
                 });
                 return ways;
             };
@@ -52,12 +62,13 @@ void Session::find_route(const Ask& ask, Reply& reply) {
     auto& route = reply.route;
     const auto& r = reply.region;
     auto& e = *engine;
-    const auto ways = attack_nodes(r);
+    Steps steps;
+    const auto ways = attack_nodes(r,steps);
     std::vector<PawnRoute::Node> nodes;
     std::vector<Move> shown;
     for (const auto& way : ways) {
         const auto& n = r.nodes[way.node];
-        const int ply = int(way.path.size())+1;
+        const int ply = way.ply+1;
         nodes.push_back({n.board,ply,n.plies,{}});
         for (const auto& x : n.edges) nodes.back().correct.push_back(x.move);
         shown.push_back(way.on_line ? r.line[ply-1] :
@@ -90,7 +101,8 @@ void Session::find_route(const Ask& ask, Reply& reply) {
     route.main = shown[found.node];
     route.direct = found.direct;
     route.on_line = way.on_line;
-    route.path = way.path;
+    route.path = steps.path(way);
+    route.ending = found.ending;
     route.line = std::move(found.line);
 }
 }  // namespace tsume

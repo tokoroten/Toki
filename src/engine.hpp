@@ -1,6 +1,7 @@
 #pragma once
 
 #include "transposition.hpp"
+#include <stdexcept>
 #include <array>
 #include <cstdlib>
 #include <cstring>
@@ -386,6 +387,9 @@ struct Frame {
     }
 };
 struct Stop { const char* reason; };
+// Two proofs say opposite things of one position. Unlike Stop, which also
+// ends a failed attempt, nothing below the whole question may catch this.
+struct Contradiction : std::logic_error { using std::logic_error::logic_error; };
 struct CheckHints;
 struct Budget {
     // Independent tables within this request may share move-ordering
@@ -934,6 +938,7 @@ struct Solver::Impl {
     search::Value probe(Key key, Hand h, int ply, search::PN pn = 1, search::PN dn = 1);
     search::Value probe_child(Key key, Hand h, int ply, search::PN pn, Move candidate, bool restricted);
     void save(Key key, const search::Value& v, int ply, std::uint64_t effort);
+    void check_bounds(Key, Hand, const search::Interval&) const;
     enum class Pass { General, Direct, Virtual, Restart, Tactical, Main };
     template<Side S, Pass P = Pass::General>
     search::Value dfpn(Board& b, int ply, search::PN thp, search::PN thd, bool symmetric = false,

@@ -302,6 +302,14 @@ private:
                                              bool near_first = false) const;
 };
 
+// The keys of the search tell positions apart by 64 bits. Where positions are
+// put together outside its tables, this from the men themselves goes with them.
+inline Key second_key(const Board& b) {
+    Key k = 0x243f6a8885a308d3ULL;
+    for (int i=0; i<81; ++i) k = std::rotl((k^b.cell[i])*0x9e3779b97f4a7c15ULL,23);
+    return k;
+}
+
 std::string square_name(int sq);
 char piece_name(int p);
 }  // namespace tsume

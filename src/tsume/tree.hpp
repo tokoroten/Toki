@@ -72,6 +72,6 @@ private:
 
     Solver::Impl& e;
     Tree& tree;
-    std::map<std::tuple<std::uint64_t,Hand,int>,int> known;
+    std::map<std::tuple<std::uint64_t,std::uint64_t,Hand,int>,int> known;
 };
 }  // namespace tsume

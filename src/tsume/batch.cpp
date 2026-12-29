@@ -31,7 +31,7 @@ using std::to_string;
 
 struct Refused : std::runtime_error { using std::runtime_error::runtime_error; };
 
-constexpr std::uint64_t MaxAllowance = 1'000'000'000'000'000; // sums of these fit easily
+constexpr std::uint64_t MaxAllowance = 1'000'000'000'000; // days. Even millions of these add up within 64 bits
 
 struct Question {
     string id = "null", sfen;
@@ -43,6 +43,7 @@ struct Question {
     bool show_region = false, screen = false;
     int check_depth = 0; // plies
     bool check_line = false;
+    bool need_nodes = false; // refuse a question without a limit
 
     void set_switches() {
         const bool ours = ask.rule==RuleF::Tsume;
@@ -60,6 +61,7 @@ struct Question {
         if (ask.rule==RuleF::Tsume && (!ask.switches.moves_block || !ask.switches.plain_length) &&
             (ask.tree || ask.yozume || ask.any_yozume || ask.idle || ask.route || screen))
             throw Refused("movingBlocks and surplusTies are not supported by graph, yozume, hasYozume, inert, screen and ufzRoute");
+        if (ask.tree && !ask.switches.no_recapture) throw Refused("shortRecapture is not supported by graph");
         show_region = ask.region;
         if (screen) ask.any_yozume = ask.idle = ask.first_flaw = true;
         if (ask.yozume || ask.any_yozume || ask.idle || ask.route) {
@@ -110,7 +112,7 @@ void parse(const string& text, Question& q) {
             q.moves = v.items;
         } else if (key=="nodes") {
             q.ask.nodes = number();
-            if (q.ask.nodes>MaxAllowance) throw bad("at most 10^15");
+            if (q.ask.nodes>MaxAllowance) throw bad("at most 10^12");
         }
         else if (key=="maxlen") {
             auto n = number();
@@ -159,6 +161,7 @@ void parse(const string& text, Question& q) {
         } else throw Refused("unknown field "+key);
     }
     if (!fields.count("sfen")) throw Refused("no sfen");
+    if (q.need_nodes && !q.ask.nodes) throw Refused("nodes is needed here, from 1 to 10^12");
     q.set_switches();
     // The rule for the moves up to the root, too. Session sets its own.
     switches = {};
@@ -331,6 +334,14 @@ std::vector<string> sorted_moves(const Root& root) {
     return names;
 }
 
+// How many of the 38 men other than kings are nowhere, on the board or in a hand.
+int missing(const Board& b) {
+    int n = 38;
+    for (int i=0; i<81; ++i) n -= b.cell[i] && b.at(i)!=King;
+    for (int p=Pawn; p<King; ++p) n -= number(b.hand[Attack],p)+number(b.hand[Defend],p);
+    return n;
+}
+
 string common(const Question& q, const Root& root) {
     string s = ",\"rootOr\":"+string(text(root.turn==Attack))+",\"rootSfen\":"+json::quote(root.sfen);
     if (q.ask.switches.pawn_mate) s += ",\"ufz\":\"allow\"";
@@ -338,6 +349,7 @@ string common(const Question& q, const Root& root) {
         s += ",\"shortRecapture\":"+string(text(!q.ask.switches.no_recapture))+",\"movingBlocks\":"+
              text(!q.ask.switches.moves_block)+",\"surplusTies\":"+text(!q.ask.switches.plain_length);
     if (q.ask.maxlen>=0) s += ",\"maxlen\":"+to_string(q.ask.maxlen);
+    if (const int n = missing(root.board)) s += ",\"menMissing\":"+to_string(n);
     if (q.list_moves) s += ",\"rootMoves\":"+array(sorted_moves(root),json::quote);
     return s;
 }
@@ -426,6 +438,9 @@ string solution_text(const Tree& t) {
 }
 
 string single(Session& session, const Question& q, const Root& root) {
+    // What an idle man would give to the defender, and whether it matters, takes the whole set.
+    if (q.ask.idle) if (const int n = missing(root.board))
+        throw Refused("inert and screen need every man in the diagram: "+to_string(n)+" missing, mostly from the defender's hand");
     const Reply r = session.ask(root.board,root.turn,q.ask);
     static constexpr const char* verdicts[] = {"mate","nomate","notWithin","unknown","error"};
     static constexpr const char* states[] = {"proven","disproven","disproven","unknown","unknown"};
@@ -495,8 +510,8 @@ string single(Session& session, const Question& q, const Root& root) {
         std::sort(v.begin(),v.end());
         return array(v,json::quote);
     };
-    if (q.screen && r.region.known) {
-        const auto flaw = Session::first_flaw(r);
+    if (q.screen && r.verdict==Reply::Mate) {
+        const auto flaw = r.region.known ? Session::first_flaw(r) : "open";
         s += ",\"flaw\":"+(flaw.empty() ? "null" : json::quote(flaw));
     }
     if (q.ask.any_yozume && r.any.asked) {
@@ -512,7 +527,8 @@ string single(Session& session, const Question& q, const Root& root) {
             s += ",\"yozumeOpen\":"+array(any.unknown,[&](auto& x) { return item(x,"nodes"); })+
                  ",\"yozumeDrops\":"+array(any.drops,[&](auto& x) { return item(x,"distantDrop"); });
         s += ",\"hasYozumeNodes\":"+to_string(any.searched)+",\"hasYozumeQuestions\":"+to_string(any.questions);
-    } else if (q.ask.any_yozume && r.verdict==Reply::Mate && !r.region.known) s += ",\"hasYozumeReason\":\"no region\"";
+    } else if (q.ask.any_yozume && r.verdict==Reply::Mate)
+        s += ",\"hasYozumeReason\":"+json::quote(r.any.reason.empty() ? "no region" : r.any.reason);
     if (q.ask.yozume && r.yozume.asked) {
         s += ",\"yozumeVisited\":"+string(text(r.yozume.visited))+",\"yozumeComplete\":"+text(r.yozume.complete)+",\"yozumeNodes\":"+to_string(r.yozume.searched);
         s += ",\"yozume\":"+array(r.yozume.nodes,[&](const Yozume::Node& at) {
@@ -534,6 +550,7 @@ string single(Session& session, const Question& q, const Root& root) {
         s += ",\"yozumeReason\":"+json::quote(r.yozume.reason.empty() ? "no region" : r.yozume.reason);
     if (q.ask.route && r.route.asked) {
         const auto& t = r.route;
+        auto ends_in_pawn = [](const std::vector<Move>& v) { return v.back().is_drop() && v.back().before==Pawn; };
         auto line = [&](const std::vector<Move>& v) { return array(v,[&](Move m) { return json::quote(root.usi(m)); }); };
         const int plies = int(r.pv.size());
         s += ",\"ufzRoute\":{\"has\":"+string(t.length ? "true" : t.complete ? "false" : "null")+
@@ -544,7 +561,9 @@ string single(Session& session, const Question& q, const Root& root) {
                  ",\"move\":"+json::quote(root.usi(t.move))+",\"mainMove\":"+json::quote(root.usi(t.main))+
                  ",\"kind\":\""+(t.direct ? "dakai" : "kaihi")+"\",\"relaxedLen\":"+to_string(t.length-t.ply+1)+
                  ",\"pv\":"+(t.line.empty() ? "null" : line(t.line))+",\"endsPawnDrop\":"+
-                 (t.line.empty() ? "null" : text(t.line.back().is_drop() && t.line.back().before==Pawn))+",\"pos\":"+position(r.region.nodes[t.region]);
+                 // "false" says that no such line exists, not only that this is none.
+                 (t.line.empty() || (!t.ending.empty() && !ends_in_pawn(t.line)) ? "null,\"endsPawnDropReason\":"+json::quote(t.ending) :
+                  text(ends_in_pawn(t.line)))+",\"pos\":"+position(r.region.nodes[t.region]);
             if (!t.on_line) s += ",\"path\":"+line(t.path);
             s += "}";
         }

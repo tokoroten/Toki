@@ -144,7 +144,7 @@ Value Solver::Impl::at_limit(Key key, Hand h, Side turn, int limit, PN pn, PN dn
     auto u = probe(key,h,0,pn,dn);
     if (u.nomate()) {
         if (found && tag==h && e.high<Infinity && u.independent_loss() && !history.restricted()) [[unlikely]]
-            throw Stop{"inconsistent proof"};
+            throw Contradiction("inconsistent proof");
         return above(Infinity,u.best);
     }
     if (u.mate()) {
@@ -154,6 +154,21 @@ Value Solver::Impl::at_limit(Key key, Hand h, Side turn, int limit, PN pn, PN dn
     auto r = Value::estimate(pn,dn,h);
     r.best = found && e.best ? e.best : u.best;
     return r;
+}
+
+// The proofs without a length against the bounds on the length, whichever came first.
+void Solver::Impl::check_bounds(Key key, Hand h, const Interval& e) const {
+    const Bucket& bucket = table.get(key);
+    for (unsigned hits=bucket.matches(key); hits; hits &= hits-1) {
+        const Slot s = bucket.read(std::countr_zero(hits));
+        bool wrong = false;
+        if (s.type()==Slot::Loss) wrong = e.high<Infinity && !s.length() && covers(s.hand(),h);
+        else if (s.type()==Slot::Win && covers(h,s.hand())) {
+            const Value w = s.read();
+            wrong = !w.hi && score(w.len,h!=w.hand)<e.low;
+        }
+        if (wrong) [[unlikely]] throw Contradiction("inconsistent proof bounds");
+    }
 }
 
 void Solver::Impl::store_limit(Key key, Hand h, int limit, const Value& v, std::uint64_t work) {
@@ -178,7 +193,9 @@ void Solver::Impl::store_limit(Key key, Hand h, int limit, const Value& v, std::
         e.pn = v.pn;
         e.dn = v.dn;
     }
-    if (e.low>e.high) [[unlikely]] throw Stop{"inconsistent proof bounds"};
+    if (e.low>e.high) [[unlikely]] throw Contradiction("inconsistent proof bounds");
+    // What a group of claims about a line says under its tag is no proof yet.
+    if (v.solved() && !joint && !(h & LineProof::Tag) && !history.restricted() && !history.watch) check_bounds(key,h,e);
 }
 
 // Ask whether the attacker can win at all without returning to the

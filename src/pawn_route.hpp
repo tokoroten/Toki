@@ -3,6 +3,7 @@
 #include "engine.hpp"
 #include <set>
 #include <span>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -28,11 +29,14 @@ public:
     // counts, then the order of the moves in USI notation.
     void find(std::span<const Node>, int plies);
 
+    static inline std::size_t widest = 2000; // positions to look at for the line
+
     int length = 0;                // plies from the root to that mate. 0: none
     int node = 0;                  // where it leaves the solution
     Move move{};                   // the check there
     bool direct = false;           // a correct move which would mate sooner, or the pawn drop itself
-    std::vector<Move> line;        // from that check on. It ends in the pawn drop if any does
+    std::vector<Move> line;        // from that check on. It ends in the pawn drop if any does,
+    std::string ending;            // unless the search for such a line stopped for this reason
     bool complete = false;         // no question was left open that could give a shorter way
 
 private:
@@ -42,5 +46,6 @@ private:
     const std::uint64_t nodes;
     std::set<std::pair<Key,Hand>> seen;
     bool surplus = false;
+    std::string why;               // of the last ask() that failed
 };
 }  // namespace tsume

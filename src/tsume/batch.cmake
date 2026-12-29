@@ -14,6 +14,11 @@ execute_process(COMMAND git describe --always --dirty --abbrev=8
 if(NOT TOKI_ENGINE_ID)
     set(TOKI_ENGINE_ID unknown)
 endif()
+# The failures of the search on purpose.
+add_executable(toki-faults EXCLUDE_FROM_ALL tests/tsume/faults.cpp src/tsume/session.cpp src/tsume/tree.cpp src/tsume/flaws.cpp src/tsume/route.cpp src/idle.cpp src/check_depth.cpp ${TOKI_SOURCES})
+target_compile_definitions(toki-faults PRIVATE TOKI_FAULTS)
+target_compile_features(toki-faults PRIVATE cxx_std_20)
+target_compile_options(toki-faults PRIVATE -mavx2 -mbmi2)
 target_compile_definitions(toki-batch PRIVATE TOKI_ENGINE_ID="${TOKI_ENGINE_ID}")
 if(BUILD_TESTING OR NOT DEFINED BUILD_TESTING)
     find_package(Python3 COMPONENTS Interpreter QUIET)

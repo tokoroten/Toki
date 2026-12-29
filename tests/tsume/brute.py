@@ -129,6 +129,33 @@ def mated(pos, left, free=False):
     return not out or left >= 2 and all(mates(p, left - 1, free) for _, p in out)
 
 
+def shortest(pos, black):
+    return next((n for n in range(black, PLIES + 1, 2) if (mates if black else mated)(pos, n)), None)
+
+
+def interposes(pos, m):
+    men = {s: (b, p) for s, b, p in pos[0]}
+    square = lambda t: (int(t[0]), ord(t[1]) - 96)
+    return m[1] == '*' or men[square(m)] != (False, 'K') and square(m[2:]) not in men
+
+
+def solution(pos, plies):
+    """Every position on a shortest mate against longest replies, with the moves that stay on one. Nothing if some reply
+    is an interposition: which of those count takes the rules."""
+    nodes, todo = {}, [(pos, True, plies)]
+    while todo:
+        p, black, left = todo.pop()
+        if (sfen(p), black, left) in nodes:
+            continue
+        out = moves(p, black, False)
+        if black and any(interposes(q, m) for _, q in out for m, _ in moves(q, False, False)):
+            return None
+        good = [(m, q) for m, q in out if shortest(q, not black) == left - 1]
+        nodes[sfen(p), black, left] = {m for m, _ in good}
+        todo += [(q, not black, left - 1) for _, q in good]
+    return nodes
+
+
 def sfen(pos):
     board, black, white = pos
     men = {s: (b, p) for s, b, p in board}
@@ -238,6 +265,16 @@ def main():
         for (i, n), x in zip(windows, bound):
             if x['verdict'] != 'unknown' and x['verdict'] != ('mate' if mates(positions[i], n, free) else 'notWithin'):
                 wrong.append((rows[i], free, 'maxlen', n, x))
+    # The region itself.
+    regions = 0
+    for p, s, x in zip(positions, rows, ask([{'sfen': s, 'rulef': 'tsume', 'post': 'MinLength', 'region': True} for s in rows])):
+        want = solution(p, x['mateLen']) if x.get('mateLenMinimal') and x['mateLen'] <= PLIES else None
+        if want is not None and not any(interposes(q, m) for n in x['region'] if not n['or'] for q in [parse(n['pos'])]
+                                        for m, _ in moves(q, False, False)):
+            regions += 1
+            got = {(sfen(parse(n['pos'])), n['or'], n['plies']): {m for m, _ in n['moves']} for n in x['region']}
+            if got != want:
+                wrong.append((s, 'region', sorted(set(got) ^ set(want))[:3]))
     # Another mate, sought by hand at every place where hasYozume says there is none.
     judged = ask([{'sfen': s, 'rulef': 'tsume', 'post': 'MinLength', 'region': True, 'hasYozume': True} for s in rows])
     says = {}
@@ -250,7 +287,7 @@ def main():
                 if found:
                     wrong.append((s, n['pos'], 'another mate', found))
     print(f'{"FAIL" if wrong else "ok  "} brute force to {PLIES} plies: {len(rows)} positions, (pawn-drop mates legal, length): '
-          f'{sorted(tally.items(), key=str)}, hasYozume {says}' + (f', {len(wrong)} wrong, first {wrong[:3]}' if wrong else ''))
+          f'{sorted(tally.items(), key=str)}, {regions} regions, hasYozume {says}' + (f', {len(wrong)} wrong, first {wrong[:3]}' if wrong else ''))
     sys.exit(bool(wrong))
 
 

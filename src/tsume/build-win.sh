@@ -21,4 +21,8 @@ CORE=$(ls "$OUT"/obj/*.o | grep -v -E '/(usi|batch|session|tree|flaws|route|idle
 LINK="-static -Wl,--stack,33554432"
 clang++ $LINK -o "$OUT/toki.exe" "$OUT/obj/usi.o" $CORE
 clang++ $LINK -o "$OUT/toki-batch.exe" "$OUT/obj/batch.o" "$OUT/obj/session.o" "$OUT/obj/tree.o" "$OUT/obj/flaws.o" "$OUT/obj/route.o" "$OUT/obj/idle.o" "$OUT/obj/check_depth.o" $CORE
+# The failures of the search on purpose, see tests/tsume/faults.cpp.
+clang++ $FLAGS -DTOKI_FAULTS -c src/dfpn.cpp -o "$OUT/obj/faulty_dfpn.o"
+clang++ $FLAGS $LINK -DTOKI_FAULTS tests/tsume/faults.cpp -o "$OUT/faults.exe" "$OUT/obj/faulty_dfpn.o" \
+    $(ls "$OUT"/obj/*.o | grep -v -E '/(usi|batch|dfpn|faulty_dfpn)\.o$')
 ls -l "$OUT"/*.exe

@@ -22,12 +22,14 @@ bool PawnRoute::ask(Engine& e, bool pawn_mate, Search&& search) {
         ~Restore() { switches.pawn_mate = before; }
     } restore;
     switches.pawn_mate = pawn_mate;
+    why = "nodes";
     try {
         return e.try_nodes(nodes ? nodes : std::numeric_limits<std::uint64_t>::max()/2,search);
     } catch (Stop stop) {
         for (std::string_view r : {"nodes","depth","proof size","proof memory","wide line"})
             if (r==stop.reason) {
                 e.path.clear();
+                why = r;
                 return false;
             }
         throw; // interrupted, or a contradiction
@@ -100,9 +102,12 @@ void PawnRoute::find(std::span<const Node> positions, int plies) {
             Board copy = b;
             surplus = free.can(copy,Defend,score(length-n.ply,true),0);
             found = best_line(b,Defend,length-n.ply,line,drop);
-        }) && found) return;
+        })) {
+            if (found) return;
+        } else if (drop) ending = why;
     }
     line.clear();
+    if (ending.empty()) ending = why;
 }
 
 // Append a longest defence against the quickest mates.
@@ -110,7 +115,7 @@ bool PawnRoute::best_line(Board b, Side turn, int plies, std::vector<Move>& move
     if (!plies) return !drop || pawn_drop(moves.back());
     // On an optimal line the position determines the length left.
     if (!seen.emplace(position_key(b.key,turn),b.hand[Attack]).second) return false;
-    if (seen.size()>2000) throw Stop{"wide line"};
+    if (seen.size()>widest) throw Stop{"wide line"};
     for (Move m : free.optimal_moves(b,turn,score(plies,surplus))) {
         Board child = b;
         child.play(turn,m);

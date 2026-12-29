@@ -149,12 +149,12 @@ Value Solver::Impl::probe(Key key, Hand h, int ply, PN pn, PN dn) {
             if (u.nomate()) {
                 // A win and a loss for the same hands, whatever the path.
                 if (u.independent_loss()) {
-                    if (v.mate() && !v.hi) [[unlikely]] throw Stop{"inconsistent proof"};
+                    if (v.mate() && !v.hi) [[unlikely]] throw Contradiction("inconsistent proof");
                     for (unsigned rest=matches&(matches-1); rest; rest &= rest-1) {
                         auto other = bucket.read(std::countr_zero(rest));
                         if (other.type()!=Slot::Win) continue;
                         auto w = other.read();
-                        if (!w.hi && covers(h,w.hand)) [[unlikely]] throw Stop{"inconsistent proof"};
+                        if (!w.hi && covers(h,w.hand)) [[unlikely]] throw Contradiction("inconsistent proof");
                     }
                 }
                 return u;
@@ -177,10 +177,32 @@ Value Solver::Impl::probe(Key key, Hand h, int ply, PN pn, PN dn) {
     return v;
 }
 
+#ifdef TOKI_FAULTS
+// tests/tsume/faults.cpp sets off either failure in the middle of a search.
+long long fault_in = -1;
+int fault_kind = 0; // a contradiction, out of memory, out of nodes
+#endif
+
 void Solver::Impl::save(Key key, const Value& v, int ply, std::uint64_t effort) {
+#ifdef TOKI_FAULTS
+    if (fault_in>=0 && !fault_in--) {
+        if (fault_kind==1) throw std::bad_alloc();
+        if (fault_kind==2) throw Stop{"nodes"};
+        throw Contradiction("inconsistent proof");
+    }
+#endif
     Bucket& bucket = table.writable(key);
     int target = -1;
     unsigned worst = ~0u, previous = 0;
+    // Does another entry say the opposite for the same hands? Look at all of
+    // them, since the search for a place below stops at the first.
+    if (v.solved() && !v.conditional() && !(v.mate() ? v.hi : v.len) && !history.restricted() && !history.watch)
+        for (unsigned hits=bucket.matches(key); hits; hits &= hits-1) {
+            const Slot e = bucket.read(std::countr_zero(hits));
+            if (v.mate() ? e.type()==Slot::Loss && !e.length() && covers(e.hand(),v.hand)
+                         : e.type()==Slot::Win && covers(v.hand,e.hand()) && !e.read().hi) [[unlikely]]
+                throw Contradiction("inconsistent proof");
+        }
     for (int i=0; i<4; ++i) {
         Slot e = bucket.read(i);
         if (e.empty()) { target=i; ++table.used; break; }
@@ -194,10 +216,6 @@ void Solver::Impl::save(Key key, const Value& v, int ply, std::uint64_t effort) 
             } else if (e.type()==Slot::Loss && v.nomate()) {
                 if (covers(e.hand(),v.hand)) return;
                 if (covers(v.hand,e.hand())) { target=i; break; }
-            } else if (e.type()==Slot::Win ? !v.len && !e.read().hi && covers(v.hand,e.hand()) :
-                       e.type()==Slot::Loss && !v.hi && !e.length() && covers(e.hand(),v.hand)) {
-                // One says win, the other loss, for the same hands.
-                throw Stop{"inconsistent proof"};
             } else if (e.type()==Slot::Open &&
                        (v.mate() ? covers(e.hand(),v.hand) : covers(v.hand,e.hand()))) {
                 target = i;
