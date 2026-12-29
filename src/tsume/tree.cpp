@@ -60,9 +60,7 @@ int TreeBuilder::exact(const Board& b, Side turn, int low, int high) {
 }
 
 bool TreeBuilder::futile(const Board& b, Move m, int plies) {
-    if (!m.is_drop()) return false;
-    Board copy = b;
-    return e.futile(copy,m,score(plies));
+    return e.useless(b,m,score(plies));
 }
 
 int TreeBuilder::enter(const Board& b, Side turn, int left, int plies, bool& fresh) {
@@ -173,6 +171,8 @@ bool TreeBuilder::all_replies(const Tree::Node& n) const {
             for (int p=Pawn; p<=Rook; ++p) {
                 if (!number(b.hand[Defend],p) || !b.can_drop(Defend,p,to)) continue;
                 const Move m = Move::drop(p,to);
+                // Only with an attacking king on the board.
+                if (p==Pawn && !switches.pawn_mate && b.king[Attack]!=None && to+9==b.king[Attack] && b.pawn_mate(Defend,to)) continue;
                 if (safe(m)) moves.push_back(m.code);
             }
         } else if (b.side[Defend] & bit(to)) continue;

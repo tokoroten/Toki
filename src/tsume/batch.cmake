@@ -1,7 +1,7 @@
 # toki-batch: the same engine without usi.cpp, behind JSON lines (docs: src/tsume/README.md).
 get_target_property(TOKI_SOURCES toki SOURCES)
 list(REMOVE_ITEM TOKI_SOURCES src/usi.cpp)
-add_executable(toki-batch src/tsume/batch.cpp src/tsume/session.cpp src/tsume/tree.cpp ${TOKI_SOURCES})
+add_executable(toki-batch src/tsume/batch.cpp src/tsume/session.cpp src/tsume/tree.cpp src/tsume/flaws.cpp src/tsume/route.cpp src/idle.cpp src/check_depth.cpp ${TOKI_SOURCES})
 foreach(property COMPILE_FEATURES COMPILE_OPTIONS LINK_LIBRARIES LINK_OPTIONS)
     get_target_property(value toki ${property})
     if(value)

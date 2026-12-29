@@ -51,21 +51,22 @@ std::pair<std::string,bool> line_key(Move); // USI order, a promotion before the
 
 class TreeBuilder {
 public:
+    using Engine = Solver::Impl;
     static constexpr std::size_t MaxNodes = 200'000;
-    TreeBuilder(Solver::Impl& engine, Tree& tree) : e(engine), tree(tree) {}
+    TreeBuilder(Engine& engine, Tree& tree) : e(engine), tree(tree) {}
     // The root is an attack position whose shortest mate takes plies.
     // Throws search::Stop when a resource runs out or an answer contradicts another.
     void build(const Board& root, int plies);
 private:
+    bool within(const Board&, Side, int plies);
+    int exact(const Board&, Side, int low, int high);
+    bool futile(const Board&, Move, int plies);
     int attack(const Board&, int left, int plies);
     int defence(const Board&, int left, int plies);
     int enter(const Board&, Side, int left, int plies, bool& fresh);
     Tree::Edge check(const Board&, Move, int left, int plies);
     Move escape(const Board&, int left);
     Move resistance(const Board&, int plies);
-    bool within(const Board&, Side, int plies);
-    int exact(const Board&, Side, int low, int high);
-    bool futile(const Board&, Move, int plies);
     void read();
     bool all_replies(const Tree::Node&) const;
 

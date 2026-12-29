@@ -1,5 +1,5 @@
 #include "session.hpp"
-#include "../engine.hpp"
+#include "attempt.hpp"
 #include <algorithm>
 #include <map>
 #include <numeric>
@@ -13,26 +13,20 @@ namespace {
 // settled as well by an outright escape or by a mate that already fits.
 constexpr int QuickProof = 1<<14;
 
-// The reasons for which the engine may give up without a contradiction.
-bool resource(std::string_view reason) {
-    for (std::string_view r : {"nodes","depth","proof size","proof memory","wide tree","wide region","node cap"})
-        if (reason==r) return true;
-    return false;
+// How many men of each kind there are, on the board and in both hands.
+std::array<int,King> men(const Board& b) {
+    std::array<int,King> n{};
+    for (int p=Pawn; p<King; ++p) n[p] = number(b.hand[Attack],p)+number(b.hand[Defend],p);
+    for (Bits left=b.occupied; left;) {
+        const int p = b.at(pop(left));
+        if (p!=King) ++n[p>King ? raw(p) : p];
+    }
+    return n;
 }
 
-// Run one stage. A lack of resources is the stage's answer. A
-// contradiction inside the engine passes on to Session::ask.
-template<class Stage>
-std::string attempt(Stage&& stage) {
-    try {
-        stage();
-        return {};
-    } catch (Stop stop) {
-        if (!resource(stop.reason)) throw;
-        return stop.reason;
-    } catch (const std::bad_alloc&) {
-        return "memory";
-    }
+void set_switches(const Ask& ask) {
+    switches = ask.rule==RuleF::None ? RuleSwitches{} : ask.switches;
+    switches.pawn_mate = ask.switches.pawn_mate;
 }
 }  // namespace
 
@@ -47,8 +41,14 @@ bool Session::prepare(const Board& pos, const Ask& ask) {
     Limits limits{ask.nodes,0,nullptr};
     const Rules rules = ask.rule==RuleF::None ? Rules::Legal : Rules::Tsume;
     proof = std::make_unique<Proof>();
-    switches = ask.rule==RuleF::None ? RuleSwitches{} : ask.switches;
-    const bool keep = engine && ask.keep && ask.rule==RuleF::None && last==RuleF::None;
+    set_switches(ask);
+    // The keys leave out the defender's hand, which follows from the rest
+    // only while the men in play are the same.
+    const auto in_play = men(pos);
+    const bool keep = engine && ask.keep && ask.rule==RuleF::None && last==RuleF::None &&
+                      last_pawn_mate==switches.pawn_mate && last_men==in_play;
+    last_men = in_play;
+    last_pawn_mate = switches.pawn_mate;
     if (!keep) {
         engine.reset();
         engine = std::make_unique<Solver::Impl>(hash);
@@ -101,7 +101,7 @@ void Session::prove(Board b, Side turn, const Ask& ask, Reply& reply) {
         return true;
     };
     if (settle(e.raw_value(b,turn))) return;
-    e.archive.enabled = true;
+    e.archive.enabled = !ask.only_verdict;
     e.fold_checks = true;
     // One unit below Inf keeps to the plain search, without the large
     // move-ordering tables of the full passes. Clearing those takes
@@ -185,6 +185,13 @@ void Session::line(const Board& pos, Side turn, const Ask& ask, Reply& reply) {
         reply.pv = std::move(pv);
         reply.complete = true;
         reply.minimal = minimal || reply.pv.size()<=1;
+        Board b = pos;
+        Side side = turn;
+        for (Move m : reply.pv) {
+            b.play(side,m);
+            side = other(side);
+        }
+        reply.value = score(int(reply.pv.size()),b.hand[Attack]!=0);
     };
     Result raw;
     std::vector<int> upper;
@@ -204,6 +211,8 @@ void Session::line(const Board& pos, Side turn, const Ask& ask, Reply& reply) {
     // Under Toki's rule a bounded mate may leave futile blocks on the
     // board. Only an exact score tells them from real replies.
     if (!ask.shortest && (physical || ask.rule==RuleF::None)) return;
+    // The search for the shortest mate starts from a whole line.
+    if (physical && !reply.complete) return;
     e.archive.enabled = false;
     reply.line_reason = attempt([&] {
         Board b = pos;
@@ -212,7 +221,6 @@ void Session::line(const Board& pos, Side turn, const Ask& ask, Reply& reply) {
         int value;
         if (!physical) value = e.optimal(b,turn,score(ask.maxlen));
         else {
-            if (raw.pv.empty() && turn==Attack) throw Stop{"proof size"};
             // As in Solver::run(): when the first line is long, try short
             // windows before comparing the proof from the leaves.
             if (root.len>=16 && e.short_solution(pos,turn,root.len,best)) {
@@ -231,18 +239,17 @@ void Session::line(const Board& pos, Side turn, const Ask& ask, Reply& reply) {
 // among the longest if it is effective and holds out for that length.
 void Session::sort_replies(const Board& pos, Reply& reply) {
     auto& e = *engine;
-    const int value = score(int(reply.pv.size()));
+    const int value = reply.value;
     e.archive.enabled = false;
     reply.replies.reason = attempt([&] {
         MoveList moves;
         pos.generate(Defend,moves);
         for (Move m : moves) {
-            Board b = pos;
-            if ((m.is_drop() || b.lone_interposition(m)) && e.futile(b,m,value)) {
+            if (e.useless(pos,m,value)) {
                 reply.replies.futile.push_back(m);
                 continue;
             }
-            b = pos;
+            Board b = pos;
             b.play(Defend,m);
             if (!e.can(b,Attack,value-2,0)) throw Stop{"effective reply is too long"};
             if (!e.can(b,Attack,value-3,0)) reply.replies.longest.push_back(m);
@@ -260,43 +267,37 @@ void Session::walk_region(const Board& pos, const Ask& ask, Reply& reply) {
     e.budget.limits.nodes = ask.nodes ? e.budget.stats.nodes+ask.nodes : 0;
     r.reason = attempt([&] {
         std::map<std::tuple<Key,Hand,int>,int> known;
-        auto enter = [&](const Board& b, Side turn, int plies) {
+        auto enter = [&](const Board& b, Side turn, int plies, int value) {
             auto [it,fresh] = known.try_emplace({position_key(b.key,turn),b.hand[Attack],plies},int(r.nodes.size()));
             if (fresh) {
                 if (r.nodes.size()>=ask.region_max) throw Stop{"wide region"};
-                r.nodes.push_back({b,turn,plies,false,false,false,{},{}});
+                r.nodes.push_back({b,turn,plies,value,false,false,false,{},{}});
             }
             return it->second;
         };
-        enter(pos,Attack,int(reply.pv.size()));
+        enter(pos,Attack,int(reply.pv.size()),reply.value);
         for (int i=0; i<int(r.nodes.size()); ++i) {
             Board b = r.nodes[i].board;
             const Side turn = r.nodes[i].turn;
-            const int plies = r.nodes[i].plies, value = score(plies);
+            const int plies = r.nodes[i].plies, value = r.nodes[i].value;
             for (Move m : e.optimal_moves(b,turn,value)) {
                 Board child = r.nodes[i].board;
                 child.play(turn,m);
-                const int to = enter(child,other(turn),plies-1);
+                const int to = enter(child,other(turn),plies-1,value-2);
                 r.nodes[i].edges.push_back({m,to});
             }
             if (plies && r.nodes[i].edges.empty()) throw Stop{"no principal move"};
             if (ask.replies && turn==Defend) {
                 MoveList moves;
                 b.generate(Defend,moves);
-                for (Move m : moves) {
-                    Board copy = r.nodes[i].board;
-                    if (m.is_drop() && e.futile(copy,m,value)) r.nodes[i].futile.push_back(m);
-                }
+                for (Move m : moves)
+                    if (e.useless(r.nodes[i].board,m,value)) r.nodes[i].futile.push_back(m);
             }
         }
         std::vector<int> order(r.nodes.size());
         std::iota(order.begin(),order.end(),0);
         std::stable_sort(order.begin(),order.end(),[&](int a, int b) { return r.nodes[a].plies<r.nodes[b].plies; });
-        // An equally long defence that leaves the attacker a piece is only a
-        // variation, unless every one of them does.
-        auto candidate = [&](const Region::Node& n, const Region::Edge& x) {
-            return n.turn==Attack || n.amari || !r.nodes[x.to].amari;
-        };
+        auto candidate = [&](const Region::Node& n, const Region::Edge& x) { return r.candidate(n,x); };
         for (int i : order) {
             auto& n = r.nodes[i];
             auto amari = [&](const Region::Edge& x) { return r.nodes[x.to].amari; };
@@ -335,6 +336,8 @@ void Session::walk_region(const Board& pos, const Ask& ask, Reply& reply) {
 
 Reply Session::ask(const Board& pos, Side turn, const Ask& ask) {
     Reply reply;
+    const KeepSwitches keep;
+    set_switches(ask);
     if (turn==Defend) {
         if (!pos.checkers(Defend)) {
             reply.verdict = Reply::Error;
@@ -350,8 +353,22 @@ Reply Session::ask(const Board& pos, Side turn, const Ask& ask) {
     try {
         reply.kept = prepare(pos,ask);
         reply.reason = attempt([&] { prove(pos,turn,ask,reply); });
-        if (reply.verdict==Reply::Mate) line(pos,turn,ask,reply);
+        if (reply.verdict==Reply::Mate && !ask.only_verdict) line(pos,turn,ask,reply);
         if (ask.region && turn==Attack && reply.minimal) walk_region(pos,ask,reply);
+        const auto settled = [&] { return ask.first_flaw && has_flaw(reply); };
+        if (ask.any_yozume && reply.region.known) find_yozume(ask,reply);
+        if (ask.yozume && reply.region.known) {
+            if (settled()) reply.yozume.reason = "flawed";
+            else list_yozume(ask,reply);
+        }
+        if (ask.route && reply.region.known) {
+            if (settled()) reply.route.reason = "flawed";
+            else find_route(ask,reply);
+        }
+        if (ask.idle && reply.region.known) {
+            if (settled()) reply.idle.reason = "flawed";
+            else find_idle(pos,ask,reply);
+        }
         if (ask.tree && turn==Attack && reply.minimal) {
             auto& t = reply.tree;
             auto& e = *engine;
