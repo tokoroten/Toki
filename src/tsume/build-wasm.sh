@@ -14,8 +14,11 @@ export -f compile; export FLAGS OUT ID
 rm -f "$OUT"/obj/*.o
 ls src/*.cpp src/tsume/*.cpp | grep -v -E '/(usi|batch)\.cpp$' | xargs -P "${JOBS:-8}" -I{} bash -c '
     case {} in src/tsume/wasm.cpp) compile {} "-DTOKI_ENGINE_ID=\"$ID\"";; *) compile {};; esac'
-# The stack is that of the native program. Long mates recurse deeply.
-em++ -O3 -fwasm-exceptions -msimd128 "$OUT"/obj/*.o -o "$OUT/toki.js" -sMODULARIZE=1 -sEXPORT_NAME=Toki \
-    -sENVIRONMENT=worker,node -sEXPORTED_RUNTIME_METHODS=ccall -sSTACK_SIZE=32MB -sINITIAL_MEMORY=64MB \
+# The stack is that of the native program. Long mates recurse deeply. It must
+# come first in memory: an overflow then ends in a trap, where it would
+# otherwise run into the static data and could spoil an answer unseen.
+# Whoever links the objects anew needs these flags, too.
+em++ -O3 -fwasm-exceptions -msimd128 -Wl,--stack-first "$OUT"/obj/*.o -o "$OUT/toki.js" -sMODULARIZE=1 -sEXPORT_NAME=Toki \
+    -sENVIRONMENT=worker,node -sEXPORTED_RUNTIME_METHODS=ccall,HEAPU8 -sSTACK_SIZE=32MB -sINITIAL_MEMORY=64MB \
     -sALLOW_MEMORY_GROWTH=1 -sMAXIMUM_MEMORY=512MB
 ls -l "$OUT"/toki.*
