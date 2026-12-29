@@ -1,7 +1,8 @@
 # toki-batch: Toki を JSON 行で使う窓口
 
-TSUME の手元だけの fork（枝 `tsume/batch`、公開・push しない）。上流は Toki v0.2.0（6bce903、CC0）。
-設計は TSUME の `docs/experiments/toki-eval/FORK_INTERFACE.md`、ここにあるのは段階 1（規約 `none` と `toki`）と段階 2（規約 `tsume`、主線の周り）。
+[NyaanNyaan/Toki](https://github.com/NyaanNyaan/Toki) v0.2.0（6bce903、CC0）の非公式の fork。改造は枝 `tsume/batch` にあり、上流とは関係なく [Tsume.Quest](https://tsume.quest) の作問と判定（TSUME）のために作った。この枝で足した分も CC0。コードと文書は Claude Code（AI）が書いた。
+規約は `none`・`toki`・`tsume` の 3 つ。`tsume` では、主線の周りと解の木も返す。
+不具合は、上流ではなくこの fork に知らせてほしい。
 
 ## ビルド
 
@@ -30,8 +31,8 @@ KH の呼び方 `EXE "tsume-batch hash=…" , quit` でも動くので、判定�
 | `post` | `None`（既定）か `MinLength`（最短まで） |
 | `multipv` | `"all"` だけ。根の王手を USI のバイト順に 1 手ずつ、それぞれ 1 問として解く |
 | `rulef` | `"none"`（`0` も同じ。応手を全部数える。KH の `rulef=0`）か `"toki"`（上流の標準の規約） |
-| `rulef: "tsume"` | TSUME の規約 F 0.21.0 の案。Toki の無駄合との違いは、移動合がいつも有効なことと、手数だけを比べて駒余りを見ないこと |
-| `shortRecapture` | `toki` と `tsume`。玉がすぐ取り返す短い変化の例外を使うか（既定 true = Toki のまま。採否は未決） |
+| `rulef: "tsume"` | TSUME の規約 F（0.21.0）。Toki の無駄合との違いは、移動合がいつも有効なことと、手数だけを比べて駒余りを見ないこと |
+| `shortRecapture` | `toki` と `tsume`。玉がすぐ取り返す短い変化の例外を使うか（既定 true = Toki のまま。TSUME の規約では使わないので false で呼ぶ） |
 | `replies` | 玉方の根で、無駄合 `futile` と最長の有効な応手 `longest` を返す（`post=MinLength`、`multipv` なし） |
 | `region` | 攻方の根で、主線 `line`、最終手の局面の詰む手の全部とその後の攻方の持駒 `finalMates`、主線の周りの局面 `region` を返す（`post=MinLength`、`multipv` なし） |
 | `listMoves` | `rootMoves` に合法手（攻方は王手）の一覧 |
@@ -110,4 +111,4 @@ KH の呼び方 `EXE "tsume-batch hash=…" , quit` でも動くので、判定�
 - `python tests/tsume/compare_kh.py TOKI KH FIGURES.jsonl OUTDIR [JOBS [NODES]]`: KH との突き合わせ。
 - 上流の `tests/usi.py` は変えていない。
 
-`tests/tsume/cases.jsonl` の図は TSUME が機械で作ったもので、人間の創作は入れていない。
+`tests/tsume/cases.jsonl` の図 105 は、TSUME の生成モデルと逆算で作った図が大半で、一部は [やねうら王の詰将棋局面集（2020）](https://yaneuraou.yaneu.com/2020/12/25/christmas-present/) と floodgate の棋譜の局面から作った。人間が創作した詰将棋は入れていない。
