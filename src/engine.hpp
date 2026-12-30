@@ -601,32 +601,62 @@ struct Interval {
 };
 static_assert(sizeof(Interval) == 32);
 struct Bounds {
-    struct Free { void operator()(Interval* p) const { std::free(p); } };
-    std::unique_ptr<Interval[],Free> storage;
     Interval* data = nullptr;
-    std::size_t mask = 0, capacity = 0, used = 0;
+    std::size_t mask = 0, capacity = 0, used = 0, initial_mask = 0;
+    Bounds() = default;
+    Bounds(Bounds&& b) noexcept { swap(b); }
+    Bounds& operator=(Bounds&& b) noexcept { swap(b); return *this; }
+    ~Bounds() { release(); }
+    void swap(Bounds& b) noexcept {
+        std::swap(data,b.data);
+        std::swap(mask,b.mask);
+        std::swap(capacity,b.capacity);
+        std::swap(used,b.used);
+        std::swap(initial_mask,b.initial_mask);
+    }
+    void release() {
+        if (data) blocks().give(data,capacity*sizeof(Interval),(mask+1)*sizeof(Interval),false);
+        data = nullptr;
+        mask = capacity = used = initial_mask = 0;
+    }
     void reset(std::size_t bytes, bool small = false) {
         const std::size_t initial = small ? 4096 : 65536;
         if (bytes && data && capacity==std::bit_floor(bytes/sizeof(Interval)) && mask<65536) {
             std::memset(data,0,(mask+1)*sizeof(Interval));
-            used = 0;
-            mask = std::min(capacity,initial)-1;
-            return;
+        } else {
+            release();
+            if (!bytes) return;
+            const auto n = std::bit_floor(bytes/sizeof(Interval));
+            assert(n>=2);
+            data = static_cast<Interval*>(blocks().take(n*sizeof(Interval),false));
+            capacity = n;
         }
-        storage.reset();
-        data = nullptr;
-        mask = capacity = used = 0;
-        if (!bytes) return;
-        capacity = std::bit_floor(bytes/sizeof(Interval));
-        assert(capacity>=2);
-        mask = std::min(capacity,initial)-1;
-        // Keep each pair in one cache line without touching unused pages.
-        storage.reset(static_cast<Interval*>(std::calloc(capacity+2,sizeof(Interval))));
-        if (!storage) throw std::bad_alloc();
-        void* base = storage.get();
-        auto space = (capacity+2)*sizeof(Interval);
-        data = static_cast<Interval*>(std::align(64,capacity*sizeof(Interval),base,space));
-        assert(data);
+        used = 0;
+        initial_mask = std::min(capacity,initial)-1;
+        mask = std::min<std::size_t>(initial_mask,4095);
+    }
+    // Start small and spread the entries before the first collision would
+    // evict one, each to the place where it would be in the regular size.
+    void expand() {
+        const std::size_t to = std::min(initial_mask,4*mask+3);
+        for (std::size_t i=0; i<=mask; i+=2) {
+            const Interval a = data[i], b = data[i+1];
+            data[i].effort = data[i+1].effort = 0;
+            const auto x = index(a.key,a.hand)&to, y = index(b.key,b.hand)&to;
+            const bool together = a.effort && b.effort && (x|1)==(y|1);
+            if (a.effort) data[together ? x&~std::size_t(1) : x] = a;
+            if (b.effort) data[together ? y|1 : y] = b;
+        }
+        mask = to;
+    }
+    void spread() { while (mask<initial_mask) expand(); }
+    // The place to write to.
+    Interval& writable(Key key, Hand hand) {
+        for (;;) {
+            auto& e = get(key,hand);
+            if (mask>=initial_mask || (used<=mask/4 && (!e.effort || e.matches(key,hand)))) return e;
+            expand();
+        }
     }
     static Key index(Key key, Hand hand) {
         return key ^ (0xd1b54a32d192ed03ULL * hand);

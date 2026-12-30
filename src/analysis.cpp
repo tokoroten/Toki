@@ -173,7 +173,7 @@ void Solver::Impl::check_bounds(Key key, Hand h, const Interval& e) const {
 
 void Solver::Impl::store_limit(Key key, Hand h, int limit, const Value& v, std::uint64_t work) {
     h = window_hand(h);
-    auto& e = bounds.get(key,h);
+    auto& e = bounds.writable(key,h);
     auto effort = std::uint16_t(std::min<std::uint64_t>(65535,work));
     if (!e.matches(key,h)) {
         if (effort < e.effort/4) return;

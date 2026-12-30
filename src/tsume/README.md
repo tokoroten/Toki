@@ -9,7 +9,7 @@
 - CMake: 上流の手順のまま `toki-batch` もできる（`src/tsume/batch.cmake`）。
 - CMake が無い Windows: `bash src/tsume/build-win.sh NAME`（llvm-mingw）。`-UNDEBUG` を足すと、上流の assert が全部有効になる。
 
-上流のファイルの差分は、`solver.hpp`・`solve.cpp`・`usi.cpp`（`PAWN_ROUTE_MODE` と friend）、`CMakeLists.txt`、それと `board.hpp`・`board.cpp`・`engine.hpp`・`analysis.cpp` の `switches`（規約の旗）。`idle.hpp`・`idle.cpp`（関与しない駒）は新しいファイルで、エンジンだけに依り、旗や JSON の窓口には依らない。
+上流のファイルの差分は、`solver.hpp`・`solve.cpp`・`usi.cpp`（`PAWN_ROUTE_MODE` と friend）、`CMakeLists.txt`、それと `board.hpp`・`board.cpp`・`engine.hpp`・`analysis.cpp` の `switches`（規約の旗）と、`transposition.hpp`・`engine.hpp`・`analysis.cpp`・`split.cpp` の表のメモリ（`Blocks`）。`idle.hpp`・`idle.cpp`（関与しない駒）は新しいファイルで、エンジンだけに依り、旗や JSON の窓口には依らない。
 `pawn_route.hpp`・`pawn_route.cpp`（打歩詰の打開）と `check_depth.hpp`・`check_depth.cpp`（王手が続く回数）も同じ。USI のエンジン `toki` には、打開を知らせる `PAWN_ROUTE_MODE`（既定 false）を足した（例: `info string 打歩詰の打開　1手目 ▲３一飛成 なら3手目 ▲１三歩打 が打歩詰`）。
 旗が全部切れているとき（`rulef` が `none`・`toki`）の答えとノード数は、旗を入れる前と同じ。
 
@@ -194,7 +194,7 @@ const answer = JSON.parse(toki.ccall('tsume_ask', 'string', ['string', 'number']
 
 1 問は 1 スレッドで解く。並列にするときは、問いを分けてプロセスを並べる。
 
-時間では切らない。問いごとにエンジンを作り直すので、答えとノード数は前の問いに依らない（`keepTable` のときだけ依る）。表は小さく始めて伸ばすので、作り直しは軽い。
+時間では切らない。問いごとにエンジンを作り直すので、答えとノード数は前の問いに依らない（`keepTable` のときだけ依る）。表は小さく始めて伸ばし、返した表のメモリ（合わせて 256 MB まで。WebAssembly では 64 MB まで）は次の表で使うので、作り直しは軽い。使った所は消してから渡すので、中身は残らない。
 
 ## KH と違う所
 

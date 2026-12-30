@@ -578,6 +578,7 @@ void Solver::Impl::forcing_checks(const Board& b, int target, std::uint64_t unti
             // estimates. Keep a bounded number of exact suffix scores
             // for later, but run the retry entirely on fresh tables.
             std::vector<Interval> solved;
+            bounds.spread(); // the order below is by place
             for (std::size_t i=0; i<=bounds.mask && solved.size()<MaxPly; ++i) {
                 const auto& e = bounds.data[i];
                 if (e.effort==65535 && e.low==e.high) solved.push_back(e);
@@ -591,7 +592,7 @@ void Solver::Impl::forcing_checks(const Board& b, int target, std::uint64_t unti
                 fits = can(q,Defend,target-6,0);
             });
             for (const auto& v : solved) {
-                auto& dst = bounds.get(v.key,v.hand);
+                auto& dst = bounds.writable(v.key,v.hand);
                 if (!dst.effort) ++bounds.used;
                 dst = v;
             }

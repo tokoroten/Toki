@@ -219,6 +219,73 @@ static_assert(sizeof(Bucket)==64);
 constexpr Key SideKey = 0x355ebaea97d26d3dULL;
 constexpr Key position_key(Key key, Side s) { return s == Attack ? key : key ^ SideKey; }
 
+// Zeroed blocks for the tables. Most questions touch little of their tables,
+// so a block given back is kept, and only the part in use is cleared when it
+// is taken again. Nothing of its contents survives.
+struct Blocks {
+    static constexpr std::size_t Keep = 8u<<20; // clearing more costs as much as new pages
+    struct Block { void* at = nullptr; std::size_t bytes = 0, dirty = 0; bool huge = false; };
+    // Reserved, though mostly never touched. Without mmap it still counts.
+#ifdef __EMSCRIPTEN__
+    static constexpr std::size_t Limit = 64u<<20;
+#else
+    static constexpr std::size_t Limit = 256u<<20;
+#endif
+    static constexpr int Slots = 6;
+    Block kept[Slots]; // the oldest first
+    int size = 0;
+    std::size_t total = 0;
+    Block remove(int i) {
+        Block b = kept[i];
+        std::copy(kept+i+1,kept+size,kept+i);
+        kept[--size] = {};
+        total -= b.bytes;
+        return b;
+    }
+    void clear() { while (size) drop(remove(0)); }
+    static void* fresh(std::size_t bytes, bool huge) {
+#ifdef __linux__
+        void* mem = mmap(nullptr,bytes,PROT_READ|PROT_WRITE,MAP_ANONYMOUS|MAP_PRIVATE,-1,0);
+        if (mem == MAP_FAILED) throw std::bad_alloc();
+        if (huge) madvise(mem,bytes,MADV_HUGEPAGE);
+        return mem;
+#else
+        (void)huge;
+        void* mem = std::calloc(bytes+64,1);
+        if (!mem) throw std::bad_alloc();
+        void* at = reinterpret_cast<void*>((reinterpret_cast<std::uintptr_t>(mem)+64)&~std::uintptr_t(63));
+        static_cast<void**>(at)[-1] = mem;
+        return at;
+#endif
+    }
+    static void drop(const Block& b) {
+#ifdef __linux__
+        munmap(b.at,b.bytes);
+#else
+        std::free(static_cast<void**>(b.at)[-1]);
+#endif
+    }
+    void* take(std::size_t bytes, bool huge) {
+        for (int i=size-1; i>=0; --i) if (kept[i].bytes==bytes && kept[i].huge==huge) {
+            const Block b = remove(i);
+            std::memset(b.at,0,b.dirty);
+            return b.at;
+        }
+        try { return fresh(bytes,huge); }
+        catch (const std::bad_alloc&) { clear(); }
+        return fresh(bytes,huge);
+    }
+    void give(void* at, std::size_t bytes, std::size_t dirty, bool huge) {
+        const Block b{at,bytes,dirty,huge};
+        if (dirty>Keep || bytes>Limit) return drop(b);
+        while (size==Slots || total+bytes>Limit) drop(remove(0));
+        kept[size++] = b;
+        total += bytes;
+    }
+    ~Blocks() { clear(); }
+};
+inline Blocks& blocks() { static thread_local Blocks b; return b; }
+
 // Start with a small working set. On a split a bucket's entries either
 // stay put or migrate into its previously unused twin. No second hash table
 // is allocated, even for a search which fills the whole memory budget.
@@ -242,11 +309,7 @@ struct Table {
     Table(const Table&) = delete;
     Table& operator=(const Table&) = delete;
     void release() {
-#ifdef __linux__
-        if (buckets) munmap(buckets,capacity*sizeof(Bucket));
-#else
-        std::free(buckets);
-#endif
+        if (buckets) blocks().give(buckets,capacity*sizeof(Bucket),(mask+1)*sizeof(Bucket),true);
         buckets = nullptr;
     }
     void reset(bool split = false, bool small = false) {
@@ -270,30 +333,21 @@ struct Table {
         initial_mask = small ? mask : std::min(capacity,Initial)-1;
         used = 0;
     }
-    void allocate() {
-#ifdef __linux__
-        auto bytes = capacity*sizeof(Bucket);
-        void* mem = mmap(nullptr,bytes,PROT_READ|PROT_WRITE,MAP_ANONYMOUS|MAP_PRIVATE,-1,0);
-        if (mem == MAP_FAILED) throw std::bad_alloc();
-        madvise(mem,bytes,MADV_HUGEPAGE);
-        buckets = static_cast<Bucket*>(mem);
-#else
-        buckets = static_cast<Bucket*>(std::calloc(capacity,sizeof(Bucket)));
-        if (!buckets) throw std::bad_alloc();
-#endif
-    }
+    void allocate() { buckets = static_cast<Bucket*>(blocks().take(capacity*sizeof(Bucket),true)); }
     // Start in 512 KiB so a tiny query does not fault in, or have to
     // clear, a whole 8 MiB window. Spread the entries before the first
     // possible eviction. Only the low 13 bits are absent from a tag,
     // so we can jump directly to the regular size without probing or
     // re-encoding any entries. Preserve their order within each bucket.
+    // Go there in steps, so that a small question stays in the cache.
     void expand() {
         assert(mask>=Slot::IndexBits && mask<initial_mask);
+        const std::size_t to = std::min(initial_mask,4*mask+3);
 #if defined(__linux__) && defined(MADV_POPULATE_WRITE)
         // Child probes read many empty buckets before their first write.
         // Avoid a separate copy-on-write fault per page. Older kernels
         // can ignore or reject this hint without affecting correctness.
-        madvise(buckets,(initial_mask+1)*sizeof(Bucket),MADV_POPULATE_WRITE);
+        madvise(buckets,(to+1)*sizeof(Bucket),MADV_POPULATE_WRITE);
 #endif
         for (std::size_t i=0; i<=mask; ++i) {
             auto& b = buckets[i];
@@ -302,7 +356,7 @@ struct Table {
             for (int j=0; j<4; ++j) {
                 Slot e = b.read(j);
                 if (e.empty()) break;
-                auto offset = e.tag & (initial_mask ^ mask);
+                auto offset = e.tag & (to ^ mask);
                 if (!offset) b.put(keep++,e);
                 else {
                     auto& dst = buckets[i+offset];
@@ -315,11 +369,11 @@ struct Table {
             }
             while (keep<4 && b.tags[keep]) b.tags[keep++] = 0;
         }
-        mask = initial_mask;
+        mask = to;
     }
     Bucket& writable(Key key) {
         if (mask<Initial) present[key & Slot::IndexBits] |= std::uint64_t(1)<<(key>>58);
-        if (mask<initial_mask && (used>=512 || get(key).tags[3])) [[unlikely]] expand();
+        while (mask<initial_mask && (used>=(mask+1)/16 || get(key).tags[3])) [[unlikely]] expand();
         return buckets[key & mask];
     }
     void grow() {
