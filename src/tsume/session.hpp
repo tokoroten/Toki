@@ -3,8 +3,10 @@
 #include "../solver.hpp"
 #include "tree.hpp"
 #include <array>
+#include <map>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace tsume {
@@ -12,9 +14,8 @@ namespace tsume {
 // Which replies count towards the length of a mate. It never changes
 // whether a position is mate.
 // Tsume is TSUME's rule F: a captured block goes back and nearer effective
-// blocks count, as in Toki's rule, but a surplus never decides between equal
-// lengths and a board piece that interposes is always a reply.
-enum class RuleF { None, Toki, Tsume };
+// blocks count, as in Toki's own rule. See RuleSwitches for what differs.
+enum class RuleF { None, Tsume };
 
 // How the replies to a check count, at its shortest length.
 struct Replies {
@@ -27,6 +28,11 @@ struct Replies {
 // Every position reached from the root by correct checks (those attaining the
 // shortest mate) and longest effective replies, and the line TSUME displays.
 struct Region {
+#ifdef __EMSCRIPTEN__
+    static constexpr std::size_t Widest = 200'000; // positions. The memory is small there
+#else
+    static constexpr std::size_t Widest = 1'000'000;
+#endif
     struct Edge { Move move; int to; };
     struct Node {
         Board board;
@@ -39,6 +45,7 @@ struct Region {
         std::vector<Edge> edges;  // correct checks, or longest replies
         std::vector<Move> futile; // futile interpositions, with Ask::replies
     };
+    static inline std::size_t widest = Widest; // tests make it smaller
     bool known = false;
     std::vector<Node> nodes;      // the root is the first
     std::vector<Move> line;
@@ -105,11 +112,35 @@ struct Route {
     std::string ending;              // why a line which ends in the pawn drop may have been missed
 };
 
+// How each wrong check of the stored tree fails when no limit is set to the
+// length. The tree itself only says that there is no mate within the plies
+// still allowed, so that its reply may lose later.
+struct Escapes {
+    static constexpr std::uint64_t MaxNodes = 1'000'000; // of each question, if Ask::nodes allows more
+    enum State {
+        Open,   // not decided
+        Escape, // after the reply there is no mate at any length
+        Mate    // every reply loses. This one holds out longest
+    };
+    struct Answer {
+        State state = Open;
+        Move reply{};
+        int checks = 0;        // Escape: the attacker's legal checks after it
+        int plies = 0;         // Mate: to the mate, the check included. 0: not known, then the
+        int over = 0;          //       tree's reply, and a mate takes more plies than this
+        std::string reason;    // Open, or the length of a Mate: why
+    };
+    bool asked = false, visited = false; // every wrong check was looked at
+    std::map<std::pair<int,int>,Answer> answers; // by node and edge of the tree
+    std::uint64_t searched = 0;
+    int questions = 0, positions = 0;
+    std::string reason;                  // why not visited
+};
+
 struct Ask {
     RuleF rule = RuleF::None;
-    RuleSwitches switches;   // ignored under None
+    bool pawn_mate = false;  // mate by a pawn drop is legal
     bool region = false;     // needs shortest, and the attacker to move
-    std::size_t region_max = 200'000; // positions
     bool tree = false;       // needs shortest, and the attacker to move
     bool yozume = false, idle = false; // these need region
     bool any_yozume = false; // likewise
@@ -117,6 +148,7 @@ struct Ask {
     int idle_cap = 45;       // plies from the root for a mate that an idle man could prevent
     bool route = false;      // also needs region
     bool first_flaw = false; // stop at the first flaw that is certain
+    bool escapes = false;    // needs tree
     bool replies = false;    // sort the replies at a defence root (needs shortest)
     std::uint64_t nodes = 0; // of the mate search, and again of the line. 0 is unlimited
     int maxlen = -1;         // mate within this many plies? -1: at any length
@@ -133,6 +165,7 @@ struct Reply {
     Replies replies;
     Region region;
     Tree tree;
+    Escapes escapes;
     Yozume yozume;
     AnyYozume any;
     Idle idle;
@@ -163,7 +196,8 @@ private:
     void list_yozume(const Ask&, Reply&);
     void find_route(const Ask&, Reply&);
     void find_idle(const Board&, const Ask&, Reply&);
-    Reply mate_after(const Board&, std::uint64_t nodes, bool fresh, bool line = true);
+    void find_escapes(const Ask&, Reply&);
+    Reply mate_after(const Board&, std::uint64_t nodes, bool fresh, bool line = true, Side turn = Defend);
     std::vector<Move> within(Board, Side, int limit);
     bool replay(Board, Side, const std::vector<Move>&, RuleF);
 
@@ -172,6 +206,7 @@ private:
     RuleF last = RuleF::None;
     bool last_pawn_mate = false;
     std::array<int,King> last_men{};
+    bool side_used = false;        // in this question, by mate_after
     std::unique_ptr<Session> side; // for questions about mate alone, off the solution
     struct Proof;
     std::unique_ptr<Proof> proof;

@@ -104,6 +104,10 @@ bool compatible(const Reply& r, const Reply& whole) {
     if (r.minimal && r.pv.size()!=whole.pv.size()) return false;
     if (r.any.asked && r.any.state!=AnyYozume::Open && r.any.state!=whole.any.state) return false;
     if ((r.idle.men & ~whole.idle.men) || (r.idle.complete && r.idle.men!=whole.idle.men)) return false;
+    for (const auto& [at,x] : r.escapes.answers) {
+        const auto it = whole.escapes.answers.find(at);
+        if (it!=whole.escapes.answers.end() && x.state!=Escapes::Open && it->second.state!=Escapes::Open && x.state!=it->second.state) return false;
+    }
     return !r.route.complete || r.route.length==whole.route.length;
 }
 }  // namespace
@@ -124,8 +128,7 @@ int main(int argc, char** argv) {
         tables(b);
         Ask ask;
         ask.rule = RuleF::Tsume;
-        ask.switches.no_recapture = ask.switches.moves_block = ask.switches.plain_length = true;
-        ask.shortest = ask.region = ask.tree = ask.any_yozume = ask.yozume = ask.route = ask.idle = true;
+        ask.shortest = ask.region = ask.tree = ask.any_yozume = ask.yozume = ask.route = ask.idle = ask.escapes = true;
         ask.nodes = 100'000;
         Ask plain;
         plain.nodes = 100'000;
@@ -156,12 +159,21 @@ int main(int argc, char** argv) {
             }
         }
     }
+    // A region with too many positions. The length stands without it.
+    {
+        Ask ask;
+        ask.rule = RuleF::Tsume;
+        ask.shortest = ask.region = ask.any_yozume = true;
+        Region::widest = 1;
+        const Reply r = Session(16).ask(Board::parse(figures[2]),Attack,ask);
+        Region::widest = Region::Widest;
+        check(r.minimal && !r.region.known && r.region.reason=="wide region" && !r.any.asked,"a wide region");
+    }
     // The search for a line which ends in the pawn drop is cut short.
     {
         const Board b = Board::parse(figures[2]);
         Ask ask;
         ask.rule = RuleF::Tsume;
-        ask.switches.no_recapture = ask.switches.moves_block = ask.switches.plain_length = true;
         ask.shortest = ask.region = ask.route = true;
         const Reply whole = Session(16).ask(b,Attack,ask);
         PawnRoute::widest = 1;

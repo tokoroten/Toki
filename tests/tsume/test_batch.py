@@ -62,7 +62,7 @@ def entries(a):
 def properties(rows):
     sfens = [r['sfen'] for r in rows]
     base = {}
-    for rule in ('none', 'toki'):
+    for rule in ('none', 'tsume'):
         base[rule] = a = ask([{'sfen': s, 'rulef': rule, 'post': 'MinLength'} for s in sfens])
         if FIXED:
             check(f'{rule}: verdict and shortest length', [r['id'] for r, x in zip(rows, a)
@@ -148,7 +148,7 @@ def kept(sfens):
     """keepTable changes the work, never a decided answer."""
     chain = [{'sfen': s, **extra} for s in sfens for extra in
              ({}, {'post': 'MinLength', 'keepTable': True}, {'multipv': 'all', 'nodes': 200_000, 'keepTable': True},
-              {'maxlen': 5, 'keepTable': True}, {'post': 'MinLength', 'keepTable': True, 'rulef': 'toki'},
+              {'maxlen': 5, 'keepTable': True}, {'post': 'MinLength', 'keepTable': True, 'rulef': 'tsume'},
               {'maxlen': 9, 'post': 'MinLength', 'keepTable': True}, {'post': 'MinLength', 'keepTable': True})]
     a = ask(chain, jobs=1)
     b = ask([{k: v for k, v in q.items() if k != 'keepTable'} for q in chain])
@@ -170,15 +170,15 @@ def kept(sfens):
         check('keepTable: the same batch twice', [q for q, x, y in zip(chain, a, again) if B.strip(x) != B.strip(y)], len(chain))
 
 
-# Lengths under the TSUME rule with and without Toki's exception for short recaptures.
-RECAPTURE = [('9/9/4+R1+B2/6S2/9/6kg1/9/6S2/6r2 b b3g2s4n4l18p 1', 9, 11),
-             ('9/9/9/9/9/9/1R1GS1+S2/4k4/6+p+L1 b r2b3g2s4n3l17p 1', 13, 15),
-             ('9/9/9/9/6g2/5Bg2/5RS1S/4RG3/5S1k1 b bgs4n4l18p 1', 15, 17)]
+# Lengths under the TSUME rule. Toki's own, with its exception for short recaptures, are two plies shorter.
+RECAPTURE = [('9/9/4+R1+B2/6S2/9/6kg1/9/6S2/6r2 b b3g2s4n4l18p 1', 11),
+             ('9/9/9/9/9/9/1R1GS1+S2/4k4/6+p+L1 b r2b3g2s4n3l17p 1', 15),
+             ('9/9/9/9/6g2/5Bg2/5RS1S/4RG3/5S1k1 b bgs4n4l18p 1', 17)]
 
 
 def region(rows):
     """rulef tsume: the main-line region against one question for each of its positions."""
-    rule = {'rulef': 'tsume', 'shortRecapture': False}
+    rule = {'rulef': 'tsume'}
     a = ask([{'sfen': r['sfen'], 'post': 'MinLength', 'region': True, 'replies': True, **rule} for r in rows])
     plain = ask([{'sfen': r['sfen'], 'post': 'MinLength', **rule} for r in rows])
     check('tsume: the region leaves the length alone', [r['id'] for r, x, y in zip(rows, a, plain)
@@ -213,14 +213,13 @@ def region(rows):
         else:
             wrong += [(n['pos'], x)] * ((moves, n['plies'], sorted(n['futile'])) != (sorted(x['longest']), x['mateLen'], sorted(x['futile'])))
     check('tsume: every position of the region as a question of its own', wrong, len(nodes))
-    lengths = ask([{'sfen': s, 'rulef': 'tsume', 'post': 'MinLength', 'shortRecapture': on} for s, *_ in RECAPTURE for on in (True, False)])
-    check('tsume: shortRecapture', [x for x, w in zip(lengths, [w for _, on, off in RECAPTURE for w in (on, off)])
-          if length(x) != w], len(lengths))
+    lengths = ask([{'sfen': s, 'rulef': 'tsume', 'post': 'MinLength'} for s, _ in RECAPTURE])
+    check('tsume: no exception for short recaptures', [x for x, (_, w) in zip(lengths, RECAPTURE) if length(x) != w], len(lengths))
 
 
 def tree(rows):
     """graph: the solution tree against the region and against one question per refutation."""
-    rule = {'rulef': 'tsume', 'shortRecapture': False}
+    rule = {'rulef': 'tsume'}
     a = ask([{'sfen': r['sfen'], 'post': 'MinLength', 'region': True, 'graph': True, **rule} for r in rows])
     small = ask([{'sfen': r['sfen'], 'post': 'MinLength', 'graph': True, **rule} for r in rows])
     wrong, questions, wanted, trees = [], [], [], 0
@@ -254,6 +253,113 @@ def tree(rows):
     wrong += [(q, w, x['verdict']) for q, w, x in zip(questions, wanted, got) if x['verdict'] != 'unknown' and
               (x['verdict'] != 'notWithin' if w is None else length(x) != w)]
     check(f'graph: {trees} trees, their replies to {len(questions)} wrong checks', wrong, len(rows))
+
+
+# How wrong checks fail at any length. (sfen, node, check, result, reply, distance), None: not looked at.
+ESCAPES = [
+    # No mate within the length left after 9c6f+ and 2b6f+, whatever the reply, but 7f6f loses three plies later.
+    ('9/7B1/Bp1s5/3l+n4/3k5/1Sg6/4+N4/4+R4/9 b r3g2s2n3l17p 1', 'n0', '9c6f+', 'escape', '6e7d', None),
+    ('9/7B1/Bp1s5/3l+n4/3k5/1Sg6/4+N4/4+R4/9 b r3g2s2n3l17p 1', 'n0', '2b6f+', 'escape', '6e7d', None),
+    # Mates in one where a wrong check mates as well, only later.
+    ('+S8/9/kP7/9/2G6/3+B5/9/9/9 b 17p4l4n3s3gb2r 1', 'n0', '7e7d', 'mate', '9c9d', 3),
+    ('5k3/3G1n1R1/9/9/9/9/9/9/9 b Sr2b3g3s3n4l18p 1', 'n0', '2b2a+', 'mate', 'B*3a', 3),
+    ('9/9/9/9/4+R4/9/4+BPk2/5R1L1/9 b b4g4s4n3l17p 1', 'n0', '5e3e', 'mate', 'G*3f', 5),
+    ('9/2R6/9/9/9/9/7+R1/1S1k5/4L4 b 18p3l4n3s4g2b 1', 'n0', '2g5g', 'mate', '6h6i', 3),
+    # An escape only because a pawn drop may not mate: with ufz=allow 2h4f mates in five by P*2h.
+    ('9/6S2/7G1/4ppk2/7p1/9/5P3/7+B1/5S2L b 2NP2rb3g2s2n3l13p 1', 'n0', 'N*2f', 'escape', '3d3e', None),
+    # The owner's figure in the other orientation, where the tree's own reply 3f4f loses.
+    ('9/1B7/5s1pB/4+nl3/5k3/6gS1/4+N4/4+R4/9 b r3g2s2n3l17p 1', 'n0', '1c4f+', 'escape', '4e3d', None),
+    # Only a drop between saves the king.
+    ('9/9/9/9/9/6+B2/4+B3R/6g2/7k1 b r3g4s4n4l18p 1', 'n0', '1g2g', 'escape', 'L*2h', None),
+]
+
+
+def escapes(rows):
+    """escapes: every reply given against a question of its own, and nothing else changes."""
+    rule = {'rulef': 'tsume', 'post': 'MinLength', 'graph': True}
+    sfens = [r['sfen'] for r in rows] + ([x[0] for x in ESCAPES] if FIXED else [])
+    names = [r['id'] for r in rows] + list(range(len(sfens) - len(rows)))
+    budget = {'nodes': 20_000}
+    plain = ask([{'sfen': s, **rule, **budget} for s in sfens])
+    a = ask([{'sfen': s, **rule, 'escapes': True, **budget} for s in sfens])
+    again = ask([{'sfen': s, **rule, 'escapes': True, **budget} for s in reversed(sfens)], jobs=1 if FIXED else JOBS)
+    other = ask([{'sfen': B.mirror_sfen(s), **rule, 'escapes': True, **budget} for s in sfens])
+    warm = ask([{'sfen': s, **rule, 'escapes': True, 'hasYozume': True, 'ufzRoute': True, 'inert': True, **budget} for s in sfens]) if FIXED else a
+    tiny = ask([{'sfen': s, **rule, 'escapes': True, 'nodes': 2_000} for s in sfens])
+    wrong, questions, wanted, count, turned_other = [], [], [], {'escape': 0, 'mate': 0, 'open': 0}, 0
+    for i, (s, x, y, z, m, w, t) in enumerate(zip(sfens, plain, a, reversed(again), other, warm, tiny)):
+        if B.strip(y) != B.strip(z):
+            wrong.append((names[i], 'order'))
+        if 'solution' not in x:
+            wrong += [(names[i], 'no tree')] * ('solution' in y)
+            continue
+        e = y['solution'].pop('escapes')
+        if B.strip(x) != {k: v for k, v in B.strip(y).items() if not k.startswith('escape')}:
+            wrong.append((names[i], 'another answer changed'))
+        graph = x['solution']['graph']['nodes']
+        if {(n, c) for n, v in e['nodes'].items() for c in v} != {(n, c['usi']) for n, v in graph.items() if v['side'] == 'attack'
+                                                                    for c in v['moves'] if 'next' not in c}:
+            wrong.append((names[i], 'not every wrong check'))
+        given = [v for n in e['nodes'].values() for v in n.values()]
+        if any(e[k] != sum(v['result'] == k for v in given) for k in count) or e['complete'] != (not e['open']):
+            wrong.append((names[i], 'counts'))
+        inside = [graph[n]['distance'] for n, v in e['nodes'].items() for d in v.values() if d.get('main')]
+        if (e['yozume'], e['finalDetour']) != (sum(p >= 3 for p in inside), inside.count(1)):
+            wrong.append((names[i], 'mates in the region'))
+        # The same results by other routes, wherever both are decided.
+        for z in (w, t):
+            if 'solution' not in z:
+                continue
+            for n, v in z['solution']['escapes']['nodes'].items():
+                for c, d in v.items():
+                    mine = e['nodes'].get(n, {}).get(c)
+                    if mine and 'open' not in (mine['result'], d['result']) and mine['result'] != d['result']:
+                        wrong.append((names[i], n, c, mine, d))
+        if 'solution' in m:
+            back = {}
+            for n, v in m['solution']['escapes']['nodes'].items():
+                pos = B.mirror_sfen(m['solution']['graph']['nodes'][n]['sfen'])
+                for c, d in v.items():
+                    back.setdefault((pos, B.mirror_move(c)), []).append(d)
+            for n, v in e['nodes'].items():
+                for c, d in v.items():
+                    for f in back.get((graph[n]['sfen'], c), [None]):
+                        if f is None or 'open' in (d['result'], f['result']):
+                            wrong += [(names[i], n, c, 'mirrored: missing')] * (f is None)
+                        elif d['result'] != f['result'] or d.get('distance', 0) != f.get('distance', 0) and 'distance' in d and 'distance' in f:
+                            wrong.append((names[i], n, c, d, f))
+                        elif d['reply'] != B.mirror_move(f['reply']):
+                            turned_other += 1
+        for n, v in e['nodes'].items():
+            for c, d in v.items():
+                count[d['result']] += 1
+                q = {'sfen': graph[n]['sfen'], 'nodes': 200_000}
+                if d['result'] == 'escape':
+                    questions.append({**q, 'moves': [c, d['reply']], 'listMoves': True})
+                    wanted.append(('nomate', d['checks']))
+                elif d['result'] == 'mate' and 'distance' in d:
+                    questions += [{**q, 'moves': line, 'post': 'MinLength', 'rulef': 'tsume'} for line in ([c], [c, d['reply']])]
+                    wanted += [('mate', d['distance'] - 1), ('mate', d['distance'] - 2)]
+        if FIXED and i >= len(rows):
+            _, n, c, result, reply, distance = ESCAPES[i - len(rows)]
+            d = e['nodes'][n][c] if n else {}
+            if (d.get('result'), d.get('reply'), d.get('distance')) != (result, reply, distance):
+                wrong.append((names[i], c, d))
+    if not FIXED and len(questions) > 20000:
+        questions, wanted = questions[:20000], wanted[:20000]
+    for q, (verdict, n), x in zip(questions, wanted, ask(questions)):
+        if x['verdict'] != 'unknown' and (x['verdict'] != verdict or (len(x['rootMoves']) if verdict == 'nomate' else length(x)) != n):
+            wrong.append((q, verdict, n, x['verdict']))
+    # A length left open: each check has its own bound and the tree's reply. And no limit at all.
+    for x in tiny:
+        for n, v in x.get('solution', {}).get('escapes', {}).get('nodes', {}).items():
+            old = {m['usi']: m for m in x['solution']['graph']['nodes'][n]['moves']}
+            wrong += [(x['id'], n, c, d) for c, d in v.items() if 'distanceOver' in d and (d['reply'] != old[c]['refutation'] or
+                      d['distanceOver'] < x['solution']['graph']['nodes'][n]['distance'])]
+    if FIXED:
+        free = ask([{'sfen': x[0], **rule, 'nodes': 0, 'escapes': True} for x in ESCAPES[:4]])
+        wrong += [('no limit', x) for x in free if not x['solution']['escapes']['complete']]
+    check(f'escapes: {count}, {len(questions)} asked again, {turned_other} other replies in the mirror', wrong, len(sfens))
 
 
 # Diagrams with men that take no part: (sfen, squares and men).
@@ -327,7 +433,7 @@ def missing():
 
 
 def reasons():
-    """What was left out says why, and a count over the question reaches the answer."""
+    """What was left out says why."""
     wrong, all_ = [], {'yozume': True, 'hasYozume': True, 'inert': True, 'ufzRoute': True}
     names = {'yozume': 'yozumeReason', 'hasYozume': 'hasYozumeReason', 'inert': 'inertReason', 'ufzRoute': 'ufzRouteReason'}
     rule = {'rulef': 'tsume', 'post': 'MinLength'}
@@ -339,9 +445,7 @@ def reasons():
         if x['verdict'] == 'mate':
             wrong += [(k, x) for k, r in names.items() if (k in x) == (x.get(r) in ('flawed', 'no region')) or k not in x and r not in x]
             wrong += [x] * ('flaw' not in x or 'regionReason' in x and x['flaw'] != 'open')
-    x, y = ask([{'sfen': RECAPTURE[0][0], **rule, 'shortRecapture': s} for s in (True, False)])
-    wrong += [(x, y)] * (not x['recaptures'] or y['recaptures'])
-    check('reasons and counts', wrong, len(x))
+    check('reasons', wrong, 122)
 
 
 def rows_small():
@@ -349,13 +453,10 @@ def rows_small():
 
 
 def rules():
-    """The defaults of rulef tsume, a surplus at a defence root, and answers without the nodes to know them."""
+    """A surplus at a defence root, and answers without the nodes to know them."""
     wrong = []
-    a = ask([{'sfen': s, 'rulef': 'tsume', 'post': 'MinLength'} for s, *_ in RECAPTURE])
-    wrong += [(x['mateLen'], w) for x, (_, _, w) in zip(a, RECAPTURE)
-              if x['mateLen'] != w or (x['shortRecapture'], x['movingBlocks'], x['surplusTies']) != (False, False, False)]
     # The only reply, and the attacker is left with a gold.
-    for extra in {'rulef': 'none'}, {'rulef': 'toki'}, {'rulef': 'tsume'}, {'rulef': 'tsume', 'surplusTies': True}:
+    for extra in {'rulef': 'none'}, {'rulef': 'tsume'}:
         x, = ask([{'sfen': '7lk/7n1/7N1/8P/9/9/9/9/9 w 2G 1', 'post': 'MinLength', 'replies': True, **extra}])
         wrong += [(extra, x)] * (x['mateLen'] != 2 or x['longest'] != ['1a1b'])
         # The same in the region of a mate that leaves a piece, too.
@@ -381,11 +482,11 @@ def rules():
         for x in part:
             if x.get('yozumeComplete') and any(n['unknown'] for n in x['yozume']) or x.get('inertComplete') and x['inertUndecided']:
                 wrong.append((s, 'complete', x))
-    check('rules by default, surplus, and few nodes', wrong, len(a))
+    check('surplus, and few nodes', wrong, len(a))
 
 
 def routes():
-    rule = {'rulef': 'tsume', 'shortRecapture': False, 'post': 'MinLength', 'ufzRoute': True}
+    rule = {'rulef': 'tsume', 'post': 'MinLength', 'ufzRoute': True}
     wrong = []
     for (sfen, plies, want), x in zip(ROUTES, ask([{'sfen': s, **rule} for s, _, _ in ROUTES])):
         t = x['ufzRoute']
@@ -447,7 +548,7 @@ def depths(rows):
               '4k4/9/9/9/9/9/9/9/4P4 b - 1', '7k1/9/9/9/9/9/9/9/1R7 b - 1', '9/9/4k4/9/9/9/9/9/9 b G 1', '7lk/7l1/7G1/9/9/9/9/9/9 b P 1',
               '4k4/9/4P4/9/9/9/9/9/9 b G 1', '9/9/5R3/6k2/9/9/9/9/9 b - 1'] + [
                   r['sfen'].split()[0] + ' b - 1' for r in rows if r['none'] and r['none'] <= 5]
-    got = ask([{'sfen': s, 'checkDepth': 5, 'nodes': 2_000_000, 'checkLine': True} for s in boards])
+    got = ask([{'sfen': s, 'checkDepth': 5, 'nodes': 2_000_000} for s in boards])
     # Every position up to three checks deep, level by level. The hands and the ply are part of rootSfen.
     # A number three stands for three or more.
     after, seen, level = {}, set(), [' '.join(s.split()[:3]) for s in boards]
@@ -480,15 +581,12 @@ def depths(rows):
         if x['verdict'] != 'checkDepth' or min(3, x['checks']) != want or x['checkPly'] != max(0, 2 * x['checks'] - 1) \
                 or x['exact'] == (x['capped'] or x['budgetOut']) or x['capped'] != (x['checks'] == 3):
             wrong.append((s, want, x))
-        line = x.get('nomateLine')
-        if line and (len(line['line']) != 2 * x['checks'] or line['end'] != ('repetition' if line['repetitionCut'] else 'k' if x['checks'] else 'noCheck')):
-            wrong.append((s, 'line', x))
     check('checkDepth by its definition', wrong, count)
 
 
 def flaws(rows):
     """yozume, ufzRoute and inert against questions of their own for each position of the region."""
-    rule = {'rulef': 'tsume', 'shortRecapture': False}
+    rule = {'rulef': 'tsume'}
     ask = lambda questions: B.ask(EXE, questions, 'hash=64 nodes=200000', JOBS)     # some of the other checks never end
     full = {'post': 'MinLength', 'region': True, 'yozume': True, 'ufzRoute': True, 'inert': True, **rule}
     a = ask([{'sfen': r['sfen'], **full} for r in rows])
@@ -629,6 +727,10 @@ def flaws(rows):
     check('inert: fixed diagrams, and the length without each such man', wrong, len(question) + len(IDLE))
 
 
+# Fields of earlier versions. A caller that still sends one must hear of it.
+GONE = {'movingBlocks': False, 'surplusTies': False, 'shortRecapture': False, 'checkLine': True, 'regionMax': 1000, 'escapeNodes': 9}
+
+
 def inputs():
     good = json.dumps({'id': 'x', 'sfen': MATE1})
     q = lambda **kw: json.dumps({'id': 7, 'sfen': MATE1, **kw})
@@ -646,14 +748,15 @@ def inputs():
         q(rulef=1): 'not supported', q(rulef=2): 'not supported', q(rulef='classical'): 'not supported', q(rulef=None): 'bad rulef',
         q(ufz='maybe'): 'bad ufz', q(ufz=1): 'bad ufz', q(inert=True): 'inert', q(yozume=True, post='MinLength'): 'inert',
         q(ufzRoute=True, post='MinLength', rulef='tsume', ufz='allow'): 'without', q(firstFlaw='x'): 'bad firstFlaw',
-        q(checkDepth=0): 'bad checkDepth', q(checkLine=True): 'needs checkDepth', q(checkDepth=9, multipv='all'): 'of its own',
+        q(checkDepth=0): 'bad checkDepth', q(checkDepth=9, multipv='all'): 'of its own',
         q(checkDepth=9, moves=['G*1b']): 'attacker to move', q(screen=True): 'screen', q(nodes=2**63): 'bad nodes',
-        q(sfen='8k/9/7G1/9/9/9/9/9/9 b G 2147483647'): 'move number', q(rulef='tsume', post='MinLength', inert=True, surplusTies=True): 'not supported', q(graph=True): 'graph needs',
-        q(rulef='tsume', post='MinLength', graph=True, shortRecapture=True): 'not supported', q(nodes=10**12 + 1): 'bad nodes',
+        q(sfen='8k/9/7G1/9/9/9/9/9/9 b G 2147483647'): 'move number', q(graph=True): 'graph needs', q(escapes=True): 'escapes needs graph',
+        q(rulef='tsume', post='MinLength', graph=True, escapes=True, ufz='allow'): 'without ufz',
+        q(nodes=10**12 + 1): 'bad nodes',
         q(pv='canonical'): 'unknown field', q(multipv=2): 'not supported', q(post='UpperBound'): 'not supported',
-        q(shortRecapture=False): None, q(rulef='tsume', shortRecapture=1): None,
+        **{q(rulef='tsume', post='MinLength', **{k: v}): 'unknown field ' + k for k, v in GONE.items()}, q(rulef='toki'): 'not supported',
         q(region=True): 'region needs', q(region=True, post='MinLength', multipv='all'): 'region needs',
-        q(replies=True): 'replies', q(regionMax=0): 'bad regionMax', q(threads=2): 'unknown field', q(nodes=-1): 'bad nodes', q(nodes=1.5): 'bad nodes', q(nodes='9'): 'bad nodes',
+        q(replies=True): 'replies', q(threads=2): 'unknown field', q(nodes=-1): 'bad nodes', q(nodes=1.5): 'bad nodes', q(nodes='9'): 'bad nodes',
         q(nodes=2**64): 'bad nodes', q(maxlen=4096): 'bad maxlen', q(keepTable=1): 'bad keepTable',
         q(multipv='all', maxlen=0): 'at least 1', q(multipv='all', moves=['G*1b']): 'attacker to move',
     }
@@ -676,8 +779,6 @@ def inputs():
         ({'sfen': MATE5, 'nodes': 1}, {'verdict': 'unknown', 'reason': 'nodes', 'nodes': 1}),
         ({'sfen': '8k/9/9/9/9/9/9/9/4P4 b - 1'}, {'verdict': 'nomate'}),
         ({'sfen': '8k/9/9/9/9/9/9/9/4P4 b - 1', 'multipv': 'all'}, {'verdict': 'nomate', 'checks': 0}),
-        ({'sfen': MATE5, 'rulef': 'tsume', 'post': 'MinLength', 'region': True, 'regionMax': 1},
-         {'verdict': 'mate', 'mateLen': 5, 'mateLenMinimal': True, 'regionReason': 'wide region'}),
         # Both kings. A black king in check defends, as KomoringHeights reads it.
         ({'sfen': '8k/9/7G1/9/9/9/9/9/K8 b G 1'}, {'verdict': 'mate', 'mateLen': 1, 'rootOr': True}),
         ({'sfen': '8k/9/7G1/9/9/9/9/8r/8K b G 1', 'listMoves': True},
@@ -700,11 +801,11 @@ def inputs():
         source, target = os.path.join(d, 'q'), os.path.join(d, 'a')
         with open(source, 'w', newline='\r\n') as f:
             f.write(json.dumps({'id': 1, 'sfen': MATE5, 'post': 'MinLength'}) + '\n\n' + good + '\nend\n' + good + '\n')
-        p = subprocess.run([EXE, 'toki-batch', 'hash=8', 'nodes=0', 'rulef=toki', 'in=' + source, 'out=' + target],
+        p = subprocess.run([EXE, 'toki-batch', 'hash=8', 'nodes=0', 'in=' + source, 'out=' + target],
                            capture_output=True, creationflags=B.FLAGS)
         got = [json.loads(x) for x in open(target, encoding='utf-8')]
-        wrong = [] if p.returncode == 0 and [a['mateLen'] for a in got] == [5, 1] and got[0]['ruleF'] == 'toki' else [got]
-        for bad in ('foo=1', 'hash=0', 'hash=x', 'rulef=1', 'threads=2', 'nodes', 'in=' + os.path.join(d, 'none')):
+        wrong = [] if p.returncode == 0 and [a['mateLen'] for a in got] == [5, 1] and got[0]['ruleF'] == 'none' else [got]
+        for bad in ('foo=1', 'hash=0', 'hash=x', 'rulef=tsume', 'threads=1', 'nodes', 'in=' + os.path.join(d, 'none')):
             p = subprocess.run([EXE, bad], capture_output=True, stdin=subprocess.DEVNULL, creationflags=B.FLAGS)
             if p.returncode != 2 or p.stdout or b'error' not in p.stderr:
                 wrong.append(bad)
@@ -718,6 +819,7 @@ figures = [json.loads(x) for x in open(path, encoding='utf-8')]
 properties(figures)
 region(figures)
 tree(figures)
+escapes(figures)
 if FIXED:
     material()
     two_kings()

@@ -17,10 +17,10 @@ export -f compile; export FLAGS OUT ID
 ls src/*.cpp src/tsume/*.cpp | grep -v tsume/wasm.cpp | xargs -P "${JOBS:-6}" -I{} bash -c '
     case {} in src/usi.cpp) compile {} -DTOKI_CP932;;
                src/tsume/batch.cpp) compile {} "-DTOKI_ENGINE_ID=\"$ID\"";; *) compile {};; esac'
-CORE=$(ls "$OUT"/obj/*.o | grep -v -E '/(usi|batch|session|tree|flaws|route|idle|check_depth)\.o$')
+CORE=$(ls "$OUT"/obj/*.o | grep -v -E '/(usi|batch|session|tree|escapes|flaws|route|idle|check_depth)\.o$')
 LINK="-static -Wl,--stack,33554432"
 clang++ $LINK -o "$OUT/toki.exe" "$OUT/obj/usi.o" $CORE
-clang++ $LINK -o "$OUT/toki-batch.exe" "$OUT/obj/batch.o" "$OUT/obj/session.o" "$OUT/obj/tree.o" "$OUT/obj/flaws.o" "$OUT/obj/route.o" "$OUT/obj/idle.o" "$OUT/obj/check_depth.o" $CORE
+clang++ $LINK -o "$OUT/toki-batch.exe" "$OUT/obj/batch.o" "$OUT/obj/session.o" "$OUT/obj/tree.o" "$OUT/obj/escapes.o" "$OUT/obj/flaws.o" "$OUT/obj/route.o" "$OUT/obj/idle.o" "$OUT/obj/check_depth.o" $CORE
 # The failures of the search on purpose, see tests/tsume/faults.cpp.
 clang++ $FLAGS -DTOKI_FAULTS -c src/dfpn.cpp -o "$OUT/obj/faulty_dfpn.o"
 clang++ $FLAGS $LINK -DTOKI_FAULTS tests/tsume/faults.cpp -o "$OUT/faults.exe" "$OUT/obj/faulty_dfpn.o" \

@@ -79,8 +79,7 @@ void Session::find_route(const Ask& ask, Reply& reply) {
     const KeepSwitches keep;
     Ask loose;
     loose.rule = ask.rule;
-    loose.switches = ask.switches;
-    loose.switches.pawn_mate = true;
+    loose.pawn_mate = true;
     side->prepare(r.nodes[0].board,loose);
     switches.pawn_mate = false;
     e.archive.enabled = false;

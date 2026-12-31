@@ -78,15 +78,16 @@ bool flawed(const Region& r) {
 }
 }  // namespace
 
-// Can the defender's position b be mated at all? Every reply counts, since
+// Can the position b, by default the defender's to move, be mated at all? Every reply counts, since
 // futility never decides that. The tables go on from the last such question.
-Reply Session::mate_after(const Board& b, std::uint64_t nodes, bool fresh, bool line) {
+Reply Session::mate_after(const Board& b, std::uint64_t nodes, bool fresh, bool line, Side turn) {
     if (!side) side = std::make_unique<Session>(hash);
     Ask ask;
     ask.nodes = nodes;
     ask.keep = !fresh;
     ask.only_verdict = !line;
-    Reply r = side->ask(b,Defend,ask);
+    side_used = true;
+    Reply r = side->ask(b,turn,ask);
     // Never a mere open question: a contradiction in the search.
     if (r.verdict==Reply::Error) throw Contradiction(r.reason);
     return r;

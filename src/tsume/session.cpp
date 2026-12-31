@@ -24,12 +24,7 @@ std::array<int,King> men(const Board& b) {
     return n;
 }
 
-void set_switches(const Ask& ask) {
-    const auto used = switches.recaptures;
-    switches = ask.rule==RuleF::None ? RuleSwitches{} : ask.switches;
-    switches.recaptures = used;
-    switches.pawn_mate = ask.switches.pawn_mate;
-}
+void set_switches(const Ask& ask) { switches = {ask.rule==RuleF::Tsume,ask.pawn_mate}; }
 }  // namespace
 
 struct Session::Proof { Value root = Value::estimate(1,1,0); };
@@ -210,7 +205,7 @@ void Session::line(const Board& pos, Side turn, const Ask& ask, Reply& reply) {
     } else if (ask.rule==RuleF::None) {
         reply.line_reason = attempt([&] { accept(within(pos,turn,score(ask.maxlen)),false); });
     }
-    // Under Toki's rule a bounded mate may leave futile blocks on the
+    // Under rule F a bounded mate may leave futile blocks on the
     // board. Only an exact score tells them from real replies.
     if (!ask.shortest && (physical || ask.rule==RuleF::None)) return;
     // The search for the shortest mate starts from a whole line.
@@ -272,7 +267,7 @@ void Session::walk_region(const Board& pos, const Ask& ask, Reply& reply) {
         auto enter = [&](const Board& b, Side turn, int plies, int value) {
             auto [it,fresh] = known.try_emplace({position_key(b.key,turn),second_key(b),b.hand[Attack],plies},int(r.nodes.size()));
             if (fresh) {
-                if (r.nodes.size()>=ask.region_max) throw Stop{"wide region"};
+                if (r.nodes.size()>=Region::widest) throw Stop{"wide region"};
                 r.nodes.push_back({b,turn,plies,value,false,false,false,{},{}});
             }
             return it->second;
@@ -340,6 +335,7 @@ Reply Session::ask(const Board& pos, Side turn, const Ask& ask) {
     Reply reply;
     const KeepSwitches keep;
     set_switches(ask);
+    side_used = false;
     if (turn==Defend) {
         if (!pos.checkers(Defend)) {
             reply.verdict = Reply::Error;
@@ -382,9 +378,11 @@ Reply Session::ask(const Board& pos, Side turn, const Ask& ask) {
         }
         if (ask.replies && turn==Defend && reply.minimal) sort_replies(pos,reply);
         reply.nodes = engine->budget.stats.nodes;
+        // Last, so that nothing above depends on it.
+        if (ask.escapes && reply.tree.known) find_escapes(ask,reply);
         // Give everything back, the second engine included.
         for (const auto* why : {&reply.reason,&reply.line_reason,&reply.region.reason,&reply.route.reason,
-                                &reply.idle.reason,&reply.tree.reason,&reply.replies.reason,&reply.any.reason})
+                                &reply.idle.reason,&reply.tree.reason,&reply.replies.reason,&reply.any.reason,&reply.escapes.reason})
             if (*why=="memory") { engine.reset(); side.reset(); }
     } catch (const std::bad_alloc&) {
         engine.reset();

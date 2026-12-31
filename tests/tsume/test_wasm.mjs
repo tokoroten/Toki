@@ -12,7 +12,7 @@ const lines = readFileSync(figures, 'utf8').trim().split('\n').slice(0, Number(c
 const tsume = { rulef: 'tsume', post: 'MinLength', nodes: 300000 };
 const kinds = [{ nodes: 100000 }, { nodes: 20000, multipv: 'all' }, { ...tsume, region: true, replies: true }, { ...tsume, graph: true },
   { ...tsume, screen: true }, { ...tsume, nodes: 20000, yozume: true, inert: true, ufzRoute: true }, { nodes: 100000, ufz: 'allow' },
-  { nodes: 20000, checkDepth: 63, checkLine: true }, { rulef: 'nonsense' }];
+  { nodes: 20000, checkDepth: 63 }, { rulef: 'nonsense' }];
 const questions = lines.flatMap((x, i) => kinds.map((k, n) => JSON.stringify({ id: `${i}/${n}`, sfen: JSON.parse(x).sfen, ...k })));
 let start = performance.now();
 const native = spawnSync(resolve(exe), ['toki-batch', 'hash=64'], { input: questions.join('\n') + '\n', maxBuffer: 1 << 30, windowsHide: true });

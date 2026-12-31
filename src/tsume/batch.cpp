@@ -10,7 +10,6 @@
 #include <exception>
 #include <fstream>
 #include <iostream>
-#include <optional>
 #include <sstream>
 #include <utility>
 #include <charconv>
@@ -38,34 +37,21 @@ struct Question {
     std::vector<string> moves;
     Ask ask;
     bool multipv = false, list_moves = false;
-    // Parts of the rule on futile interpositions. Unset: as rulef says.
-    std::optional<bool> recapture, moving, surplus;
     bool show_region = false, screen = false;
     int check_depth = 0; // plies
-    bool check_line = false;
     bool need_nodes = false; // refuse a question without a limit
 
-    void set_switches() {
-        const bool ours = ask.rule==RuleF::Tsume;
-        if (check_line && !check_depth) throw Refused("checkLine needs checkDepth");
+    void settle() {
         if (check_depth && (multipv || list_moves || screen || ask.maxlen>=0 || ask.region || ask.tree || ask.replies ||
                             ask.yozume || ask.any_yozume || ask.idle || ask.route))
             throw Refused("checkDepth is a question of its own");
-        ask.switches.no_recapture = !recapture.value_or(!ours);
-        ask.switches.moves_block = moving ? !*moving : ours;
-        ask.switches.plain_length = surplus ? !*surplus : ours;
-        if (ask.rule==RuleF::None && (recapture || moving || surplus))
-            throw Refused("shortRecapture, movingBlocks and surplusTies need rulef toki or tsume");
         if (ask.tree && (!ask.shortest || multipv || ask.rule!=RuleF::Tsume))
             throw Refused("graph needs rulef tsume and post MinLength, without multipv");
-        if (ask.rule==RuleF::Tsume && (!ask.switches.moves_block || !ask.switches.plain_length) &&
-            (ask.tree || ask.yozume || ask.any_yozume || ask.idle || ask.route || screen))
-            throw Refused("movingBlocks and surplusTies are not supported by graph, yozume, hasYozume, inert, screen and ufzRoute");
-        if (ask.tree && !ask.switches.no_recapture) throw Refused("shortRecapture is not supported by graph");
+        if (ask.escapes && (!ask.tree || ask.pawn_mate)) throw Refused("escapes needs graph, without ufz");
         show_region = ask.region;
         if (screen) ask.any_yozume = ask.idle = ask.first_flaw = true;
         if (ask.yozume || ask.any_yozume || ask.idle || ask.route) {
-            if (!ask.shortest || multipv || ask.rule!=RuleF::Tsume || ask.switches.pawn_mate)
+            if (!ask.shortest || multipv || ask.rule!=RuleF::Tsume || ask.pawn_mate)
                 throw Refused("yozume, hasYozume, inert, screen and ufzRoute need rulef tsume and post MinLength, without multipv and ufz");
             ask.region = true;
         }
@@ -76,11 +62,10 @@ struct Question {
 
 RuleF rule_of(const string& name) {
     if (name=="none" || name=="0") return RuleF::None;
-    if (name=="toki") return RuleF::Toki;
     if (name=="tsume") return RuleF::Tsume;
-    throw Refused("rulef "+name+" is not supported (\"none\", \"toki\" or \"tsume\")");
+    throw Refused("rulef "+name+" is not supported (\"none\" or \"tsume\")");
 }
-const char* name(RuleF r) { return r==RuleF::None ? "none" : r==RuleF::Toki ? "toki" : "tsume"; }
+const char* name(RuleF r) { return r==RuleF::None ? "none" : "tsume"; }
 
 // Read every field of a line, or refuse the question. Nothing is ignored.
 void parse(const string& text, Question& q) {
@@ -119,7 +104,7 @@ void parse(const string& text, Question& q) {
             if (n>=std::uint64_t(MaxPly)) throw bad("below 4096");
             q.ask.maxlen = int(n);
         } else if (key=="rulef") {
-            if (v.type!=Type::String && v.type!=Type::Number) throw bad("\"none\", \"toki\" or \"tsume\"");
+            if (v.type!=Type::String && v.type!=Type::Number) throw bad("\"none\" or \"tsume\"");
             q.ask.rule = rule_of(v.text);
         } else if (key=="post") {
             if (v.type!=Type::String) throw bad("\"None\" or \"MinLength\"");
@@ -130,11 +115,6 @@ void parse(const string& text, Question& q) {
             q.multipv = true;
         } else if (key=="listMoves") q.list_moves = flag();
         else if (key=="region") q.ask.region = flag();
-        else if (key=="regionMax") {
-            const auto n = number();
-            if (!n || n>1'000'000) throw bad("from 1 to 1000000");
-            q.ask.region_max = std::size_t(n);
-        }
         else if (key=="yozume") q.ask.yozume = flag();
         else if (key=="hasYozume") q.ask.any_yozume = flag();
         else if (key=="inert") q.ask.idle = flag();
@@ -143,29 +123,26 @@ void parse(const string& text, Question& q) {
             const auto n = number();
             if (!n || n>99) throw bad("from 1 to 99");
             q.check_depth = int(n);
-        } else if (key=="checkLine") q.check_line = flag();
+        }
         else if (key=="screen") q.screen = flag();
         else if (key=="firstFlaw") q.ask.first_flaw = flag();
         else if (key=="replies") q.ask.replies = flag();
-        else if (key=="shortRecapture") q.recapture = flag();
-        else if (key=="movingBlocks") q.moving = flag();
-        else if (key=="surplusTies") q.surplus = flag();
         else if (key=="keepTable") q.ask.keep = flag();
-        else if (key=="graph") {
-            q.ask.tree = flag();
-        } else if (key=="ufz") {
-            if (v.type==Type::Bool) q.ask.switches.pawn_mate = v.flag;
+        else if (key=="graph") q.ask.tree = flag();
+        else if (key=="escapes") q.ask.escapes = flag();
+        else if (key=="ufz") {
+            if (v.type==Type::Bool) q.ask.pawn_mate = v.flag;
             else if (v.type==Type::String && (v.text=="forbid" || v.text=="allow"))
-                q.ask.switches.pawn_mate = v.text=="allow";
+                q.ask.pawn_mate = v.text=="allow";
             else throw bad("\"forbid\", \"allow\", true or false");
         } else throw Refused("unknown field "+key);
     }
     if (!fields.count("sfen")) throw Refused("no sfen");
     if (q.need_nodes && !q.ask.nodes) throw Refused("nodes is needed here, from 1 to 10^12");
-    q.set_switches();
+    q.settle();
     // The rule for the moves up to the root, too. Session sets its own.
     switches = {};
-    switches.pawn_mate = q.ask.switches.pawn_mate;
+    switches.pawn_mate = q.ask.pawn_mate;
 }
 
 // The engine's attacker is always black. A position whose attacker is
@@ -344,10 +321,7 @@ int missing(const Board& b) {
 
 string common(const Question& q, const Root& root) {
     string s = ",\"rootOr\":"+string(text(root.turn==Attack))+",\"rootSfen\":"+json::quote(root.sfen);
-    if (q.ask.switches.pawn_mate) s += ",\"ufz\":\"allow\"";
-    if (q.ask.rule==RuleF::Toki || q.ask.rule==RuleF::Tsume)
-        s += ",\"shortRecapture\":"+string(text(!q.ask.switches.no_recapture))+",\"movingBlocks\":"+
-             text(!q.ask.switches.moves_block)+",\"surplusTies\":"+text(!q.ask.switches.plain_length);
+    if (q.ask.pawn_mate) s += ",\"ufz\":\"allow\"";
     if (q.ask.maxlen>=0) s += ",\"maxlen\":"+to_string(q.ask.maxlen);
     if (const int n = missing(root.board)) s += ",\"menMissing\":"+to_string(n);
     if (q.list_moves) s += ",\"rootMoves\":"+array(sorted_moves(root),json::quote);
@@ -357,41 +331,64 @@ string common(const Question& q, const Root& root) {
 // Squares counted from the top left of the diagram.
 int place(int square) { return 9*rank(square)+8-file(square); }
 
+// How the wrong checks of the tree fail at any length: by node and move.
+string escapes_text(const Tree& t, const Escapes& s) {
+    string nodes;
+    int count[3]{}, open_length = 0, yozume = 0, final_detour = 0, last = -1;
+    for (const auto& [at,x] : s.answers) {
+        const auto [id,edge] = at;
+        if (id!=last) nodes += string(last<0 ? "" : "},")+"\"n"+to_string(id)+"\":{";
+        else nodes += ',';
+        last = id;
+        ++count[x.state];
+        static constexpr const char* names[] = {"open","escape","mate"};
+        nodes += json::quote(t.nodes[id].edges[edge].move.usi())+":{\"result\":\""+names[x.state]+"\"";
+        if (x.state!=Escapes::Open) nodes += ",\"reply\":\""+x.reply.usi()+"\"";
+        if (x.state==Escapes::Escape) nodes += ",\"checks\":"+to_string(x.checks);
+        if (x.state==Escapes::Mate) {
+            nodes += x.plies ? ",\"distance\":"+to_string(x.plies) : ",\"distanceOver\":"+to_string(x.over);
+            open_length += !x.plies;
+            // In the main region: rule B before the last check, and a
+            // longer way than the mate in one at the last.
+            const auto& n = t.nodes[id];
+            nodes += ",\"main\":"+string(text(n.main));
+            yozume += n.main && n.plies>=3;
+            final_detour += n.main && n.plies==1;
+        }
+        if (!x.reason.empty()) nodes += ",\"reason\":"+json::quote(x.reason);
+        nodes += '}';
+    }
+    if (last>=0) nodes += '}';
+    return "{\"version\":1,\"complete\":"+string(text(s.visited && !count[Escapes::Open]))+
+           (s.reason.empty() ? "" : ",\"reason\":"+json::quote(s.reason))+
+           ",\"escape\":"+to_string(count[Escapes::Escape])+",\"mate\":"+to_string(count[Escapes::Mate])+
+           ",\"mateLengthOpen\":"+to_string(open_length)+",\"open\":"+to_string(count[Escapes::Open])+",\"yozume\":"+to_string(yozume)+",\"finalDetour\":"+to_string(final_detour)+",\"nodes\":{"+nodes+"}}";
+}
+
 // The `solution` object of TSUME's catalogue: the tree as the game needs it
 // (without futile replies, nor longest replies outside the main region) and
 // the counts over the whole tree.
-string solution_text(const Tree& t) {
+string solution_text(const Tree& t, const Escapes& escapes) {
     const auto& root = t.nodes[0];
     string nodes;
-    std::vector<bool> written(t.nodes.size());
-    std::vector<int> todo{0};
-    while (!todo.empty()) {
-        const int id = todo.back();
-        todo.pop_back();
-        if (written[id]) continue;
-        written[id] = true;
+    for (int id : t.stored_nodes()) {
         const auto& n = t.nodes[id];
         const string name = "\"n"+to_string(id)+"\"";
         if (!nodes.empty()) nodes += ',';
         nodes += name+":{\"id\":"+name+",\"side\":"+(n.turn==Attack ? "\"attack\"" : "\"defense\"")+
                  ",\"sfen\":"+json::quote(sfen_text(n.board,n.turn,1))+",\"outcome\":\"MATE\",\"distance\":"+to_string(n.plies)+
                  ",\"moves\":[";
-        std::vector<int> children;
         bool first = true;
         for (const auto& x : n.edges) {
-            if (x.useless || (n.turn==Defend && n.longest(x) && !t.candidate(n,x))) continue;
+            if (!t.stored(n,x)) continue;
             if (!first) nodes += ',';
             first = false;
             nodes += "{\"usi\":\""+x.move.usi()+"\",\"outcome\":"+(x.mate ? "\"MATE\",\"distance\":"+to_string(x.plies) : "\"REFUTED\"");
-            if (x.next>=0) {
-                nodes += ",\"next\":\"n"+to_string(x.next)+"\"";
-                children.push_back(x.next);
-            }
+            if (x.next>=0) nodes += ",\"next\":\"n"+to_string(x.next)+"\"";
             if (x.reply) nodes += ",\"refutation\":\""+x.reply.usi()+"\"";
             nodes += '}';
         }
         nodes += "]}";
-        todo.insert(todo.end(),children.rbegin(),children.rend());
     }
     std::uint64_t replies = 0, widest = 0, defences = 0, blocks = 0, useless = 0, drops = 0, promotions = 0, king = 0;
     for (const auto& n : t.nodes) {
@@ -434,7 +431,8 @@ string solution_text(const Tree& t) {
            ",\"falseMoveDifficulty\":0"+field("numberOfInterpositions",blocks)+field("numberOfUselessInterpositions",useless)+
            ",\"inertPieceCount\":0"+field("numberOfDrops",drops)+",\"numberOfSacrifices\":0"+field("numberOfPromotions",promotions)+
            field("kingMoveCount",king)+field("attackerPieceCount",count(root.board.side[Attack]))+field("boardPieceCount",count(root.board.occupied))+
-           field("visualDensityNearKing",near)+field("edgeDistance",edge)+field("transpositionCount",t.shared)+"}}";
+           field("visualDensityNearKing",near)+field("edgeDistance",edge)+field("transpositionCount",t.shared)+"}"+
+           (escapes.asked ? ",\"escapes\":"+escapes_text(t,escapes) : "")+"}";
 }
 
 string single(Session& session, const Question& q, const Root& root) {
@@ -599,59 +597,32 @@ string single(Session& session, const Question& q, const Root& root) {
             t.reason=="nodes" ? "budget" : t.reason=="node cap" ? "nodeCap" : !t.reason.empty() ? t.reason :
             r.region.known && r.region.line!=t.line ? "mainLineMismatch" : "";
         s += ",\"graphNodes\":"+to_string(t.searched);
+        if (r.escapes.asked) s += ",\"escapeNodes\":"+to_string(r.escapes.searched)+",\"escapeQuestions\":"+to_string(r.escapes.questions)+
+                                  ",\"escapePositions\":"+to_string(r.escapes.positions);
         if (!why.empty()) s += ",\"graphError\":"+json::quote(why);
         else {
             if (!r.region.known) s += ",\"line\":"+array(t.line,[&](Move m) { return json::quote(m.usi()); });
-            s += ",\"graphSize\":"+to_string(t.nodes.size())+",\"solution\":"+solution_text(t);
+            s += ",\"graphSize\":"+to_string(t.nodes.size())+",\"solution\":"+solution_text(t,r.escapes);
         }
     }
-    if (q.recapture) s += ",\"recaptures\":"+to_string(switches.recaptures);
     s += why(r);
     if (q.ask.keep) s += ",\"tableKept\":"+string(text(r.kept));
     return s;
 }
 
-// How long the attacker can go on checking, and with checkLine such a line.
-string run_of_checks(Session& session, const Question& q, const Root& root) {
+// How long the attacker can go on checking.
+string run_of_checks(const Question& q, const Root& root) {
     if (root.turn!=Attack) throw Refused("checkDepth needs the attacker to move at the root");
     const KeepSwitches keep_switches;
     switches = {};
-    switches.pawn_mate = q.ask.switches.pawn_mate;
+    switches.pawn_mate = q.ask.pawn_mate;
     CheckDepth search;
     const int cap = (q.check_depth+1)/2;
     const auto r = search.solve(root.board,cap,q.ask.nodes);
-    string s = ",\"verdict\":\"checkDepth\""+common(q,root)+",\"plyCap\":"+to_string(q.check_depth)+
+    return ",\"verdict\":\"checkDepth\""+common(q,root)+",\"plyCap\":"+to_string(q.check_depth)+
         ",\"checks\":"+to_string(r.checks)+",\"checkPly\":"+to_string(r.checks ? 2*r.checks-1 : 0)+
         ",\"exact\":"+text(r.exact)+",\"capped\":"+text(r.capped)+",\"budgetOut\":"+text(r.stopped)+
         ",\"mate\":"+(r.mate ? text(*r.mate) : "null")+",\"nodes\":"+to_string(r.nodes)+",\"table\":"+to_string(search.table_size());
-    if (!q.check_line) return s;
-    if (!r.exact) return s+",\"nomateLine\":null,\"nomateLineReason\":\""+(r.capped ? "capped" : "nodes")+"\"";
-    bool keep = false;
-    std::uint64_t nodes = 0;
-    const auto line = search.line(root.board,r.checks,q.ask.nodes,[&](Move m) { return root.usi(m); },
-        [&](const Board& b) -> std::optional<bool> {
-            Ask ask;
-            ask.nodes = q.ask.nodes;
-            ask.switches.pawn_mate = q.ask.switches.pawn_mate;
-            ask.keep = std::exchange(keep,true);
-            ask.only_verdict = true;
-            const Reply a = session.ask(b,Attack,ask);
-            nodes += a.nodes;
-            if (a.verdict==Reply::Error) throw Refused(a.reason);
-            if (a.verdict==Reply::Mate) return false;
-            if (a.verdict==Reply::NoMate) return true;
-            return std::nullopt;
-        });
-    if (!line) return s+",\"nomateLine\":null,\"nomateLineReason\":\""+(search.stopped ? "nodes" : "no line")+"\"";
-    const int plies = int(line->moves.size());
-    s += ",\"nomateLine\":{\"line\":"+array(line->moves,[&](Move m) { return json::quote(root.usi(m)); })+
-         ",\"plies\":"+to_string(plies)+",\"checks\":"+to_string(r.checks)+
-         ",\"end\":\""+(line->repeats ? "repetition" : r.checks ? "k" : "noCheck")+"\",\"repetitionCut\":"+text(line->repeats)+
-         ",\"repetitionPly\":"+(line->repeats ? to_string(plies) : "null")+
-         ",\"repetitionMove\":"+(line->repeats ? json::quote(root.usi(line->moves.back())) : "null")+
-         ",\"replyStatus\":\""+string(plies/2-int(line->repeats),'n')+(line->repeats ? "r" : "")+
-         "\",\"backtracks\":"+to_string(line->back)+",\"nodes\":"+to_string(line->nodes+nodes)+"}";
-    return s;
 }
 
 // Every check of the root as a question of its own on the position after
@@ -740,8 +711,6 @@ Settings settings(int argc, char** argv) {
         };
         if (key=="hash") s.hash = int(number(1,MaxHashMiB));
         else if (key=="nodes") s.defaults.ask.nodes = number(0,MaxAllowance);
-        else if (key=="rulef") s.defaults.ask.rule = rule_of(value);
-        else if (key=="threads") number(1,1);
         else if (key=="in" && !value.empty()) s.in = value;
         else if (key=="out" && !value.empty()) s.out = value;
         else throw Refused("bad argument "+word);
@@ -757,7 +726,7 @@ string answer(Session& session, const string& line, Question q) {
     try {
         parse(line,q);
         const Root root(q);
-        body = q.check_depth ? run_of_checks(session,q,root) :
+        body = q.check_depth ? run_of_checks(q,root) :
                q.multipv ? listing(session,q,root) : single(session,q,root);
     } catch (const std::exception& ex) {
         body = ",\"verdict\":\"error\",\"error\":"+json::quote(ex.what());

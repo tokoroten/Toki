@@ -1,9 +1,7 @@
 #pragma once
 
 #include "board.hpp"
-#include <functional>
 #include <optional>
-#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -34,25 +32,6 @@ public:
     // The table stops growing here, about 250 MB. This only costs time.
     static constexpr std::size_t MaxTable = 1<<22;
 
-    // A line which goes on for as long as it can: at a position worth d checks
-    // the first check after which every reply leaves d-1 or more, and then the
-    // first reply which leaves exactly d-1 and is no mate. Checks are ordered
-    // by drops first, then by name. Replies by those which repeat no position,
-    // king moves, and name. A dead end goes back.
-    struct Line {
-        std::vector<Move> moves;
-        bool repeats = false;    // the last reply repeats a position
-        int back = 0;            // dead ends
-        std::uint64_t nodes = 0;
-    };
-    using Name = std::function<std::string(Move)>;
-    using NoMate = std::function<std::optional<bool>(const Board&)>; // attacker to move
-    // depth is the exact result of solve(). Nothing if there is no such line,
-    // or if a limit stops the search for it (stopped).
-    std::optional<Line> line(const Board&, int depth, std::uint64_t nodes, const Name&, const NoMate&);
-
-    bool stopped = false; // line() ran into a limit
-
 private:
     struct Place {
         Key key;
@@ -71,16 +50,9 @@ private:
     template<bool Mate> Answer defend(Board&, int checks);
     int on_path(const Place&) const;
     void enter();
-    bool go(const Board&, int depth, std::vector<Place>& seen);
 
     std::unordered_map<Place,Entry,Hash> table;
     std::vector<Place> path;
     std::uint64_t used = 0, limit = 0;
-    // of line()
-    Line best;
-    const Name* name = nullptr;
-    const NoMate* no_mate = nullptr;
-    std::uint64_t allowance = 0;
-    int steps = 0;
 };
 }  // namespace tsume

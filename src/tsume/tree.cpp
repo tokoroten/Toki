@@ -8,7 +8,6 @@
 namespace tsume {
 using namespace search;
 
-namespace {
 std::vector<Move> in_usi_order(const Board& b, Side turn) {
     MoveList list;
     b.generate(turn,list);
@@ -20,6 +19,7 @@ std::vector<Move> in_usi_order(const Board& b, Side turn) {
     return moves;
 }
 
+namespace {
 Board after(Board b, Side turn, Move m) {
     b.play(turn,m);
     return b;
@@ -39,6 +39,26 @@ bool Tree::Node::mated() const {
 
 bool Tree::candidate(const Node& n, const Edge& x) const {
     return n.longest(x) && (n.turn==Attack || n.amari || !nodes[x.next].amari);
+}
+
+bool Tree::stored(const Node& n, const Edge& x) const {
+    return !x.useless && (n.turn==Attack || !n.longest(x) || candidate(n,x));
+}
+
+std::vector<int> Tree::stored_nodes() const {
+    std::vector<int> order, todo{0};
+    std::vector<bool> seen(nodes.size());
+    while (!todo.empty()) {
+        const int id = todo.back();
+        todo.pop_back();
+        if (seen[id]) continue;
+        seen[id] = true;
+        order.push_back(id);
+        const auto& n = nodes[id];
+        for (auto x=n.edges.rbegin(); x!=n.edges.rend(); ++x)
+            if (x->next>=0 && stored(n,*x)) todo.push_back(x->next);
+    }
+    return order;
 }
 
 bool TreeBuilder::within(const Board& b, Side turn, int plies) {
@@ -72,7 +92,7 @@ int TreeBuilder::enter(const Board& b, Side turn, int left, int plies, bool& fre
         return it->second;
     }
     if (tree.nodes.size()>=MaxNodes) throw Stop{"node cap"};
-    tree.nodes.push_back({b,turn,plies,false,false,{}});
+    tree.nodes.push_back({b,turn,plies,false,false,{},left});
     return it->second;
 }
 
@@ -158,6 +178,18 @@ Move TreeBuilder::escape(const Board& b, int left) {
     throw Stop{"no refuting reply"};
 }
 
+void TreeBuilder::measure(const Board& b, int& over, int& plies, Move& reply) {
+    int high = over+2;
+    for (int step=2; !within(b,Defend,high); step*=2) {
+        over = high;
+        high += step;
+        if (high>=MaxPly/2) throw Stop{"depth"};
+    }
+    const int length = exact(b,Defend,over+2,high);
+    reply = resistance(b,length);
+    plies = length;
+}
+
 // Every legal reply once more, from the attack map alone.
 bool TreeBuilder::all_replies(const Tree::Node& n) const {
     const Board& b = n.board;
@@ -214,14 +246,13 @@ void TreeBuilder::read() {
         for (const auto& x : n.edges)
             if (tree.candidate(n,x) && nodes[x.next].clean!=all) n.clean = !all;
     }
-    std::vector<bool> main(nodes.size());
-    main[0] = true;
+    nodes[0].main = true;
     for (auto it=order.rbegin(); it!=order.rend(); ++it) {
         const auto& n = nodes[*it];
-        if (!main[*it]) continue;
+        if (!n.main) continue;
         int correct = 0;
         for (const auto& x : n.edges)
-            if (tree.candidate(n,x)) { main[x.next] = true; ++correct; }
+            if (tree.candidate(n,x)) { nodes[x.next].main = true; ++correct; }
         if (n.turn==Attack) {
             tree.branching += correct>1;
             tree.widest = std::max(tree.widest,correct);

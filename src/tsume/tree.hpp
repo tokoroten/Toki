@@ -31,6 +31,8 @@ struct Tree {
         int plies;             // to the mate
         bool amari = false, clean = false;
         std::vector<Edge> edges;
+        int left = 0;          // plies still allowed
+        bool main = false;     // in the main region
         bool longest(const Edge& e) const { return !e.useless && e.mate && e.plies==plies; }
         bool mated() const;    // nothing but futile replies
     };
@@ -45,7 +47,12 @@ struct Tree {
     // In the main region: correct checks, or longest replies except those
     // that let the attacker keep a piece where another longest reply does not.
     bool candidate(const Node&, const Edge&) const;
+    // In the tree as it is written: not futile, nor a longest reply outside the main region.
+    bool stored(const Node&, const Edge&) const;
+    std::vector<int> stored_nodes() const; // reached by such edges, in the order they are written
 };
+
+std::vector<Move> in_usi_order(const Board&, Side turn);
 
 std::pair<std::string,bool> line_key(Move); // USI order, a promotion before the same move without it
 
@@ -57,6 +64,10 @@ public:
     // The root is an attack position whose shortest mate takes plies.
     // Throws search::Stop when a resource runs out or an answer contradicts another.
     void build(const Board& root, int plies);
+    // A mate which takes more than over plies, the defender to move: its
+    // shortest length and the reply that holds out for it. When this is
+    // stopped, over is the most plies known not to be enough.
+    void measure(const Board&, int& over, int& plies, Move& reply);
 private:
     bool within(const Board&, Side, int plies);
     int exact(const Board&, Side, int low, int high);

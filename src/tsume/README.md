@@ -1,7 +1,7 @@
 # toki-batch: Toki を JSON 行で使う窓口
 
 [NyaanNyaan/Toki](https://github.com/NyaanNyaan/Toki) v0.2.0（6bce903、CC0）の非公式の fork。改造は枝 `tsume/batch` にあり、上流とは関係なく [Tsume.Quest](https://tsume.quest) の作問と判定（TSUME）のために作った。この枝で足した分も CC0。コードと文書は Claude Code（AI）が書いた。
-規約は `none`・`toki`・`tsume` の 3 つ。`tsume` では、主線の周りと解の木も返す。
+規約は `none` と `tsume` の 2 つ。`tsume` では、主線の周りと解の木も返す。
 不具合は、上流ではなくこの fork に知らせてほしい。
 
 ## ビルド
@@ -9,17 +9,17 @@
 - CMake: 上流の手順のまま `toki-batch` もできる（`src/tsume/batch.cmake`）。
 - CMake が無い Windows: `bash src/tsume/build-win.sh NAME`（llvm-mingw）。`-UNDEBUG` を足すと、上流の assert が全部有効になる。
 
-上流のファイルの差分は、`solver.hpp`・`solve.cpp`・`usi.cpp`（`PAWN_ROUTE_MODE` と friend）、`CMakeLists.txt`、それと `board.hpp`・`board.cpp`・`engine.hpp`・`analysis.cpp` の `switches`（規約の旗）と、`transposition.hpp`・`engine.hpp`・`analysis.cpp`・`split.cpp` の表のメモリ（`Blocks`）。`idle.hpp`・`idle.cpp`（関与しない駒）は新しいファイルで、エンジンだけに依り、旗や JSON の窓口には依らない。
+上流のファイルの差分は、`solver.hpp`・`solve.cpp`・`usi.cpp`（`PAWN_ROUTE_MODE` と friend）、`CMakeLists.txt`、それと `board.hpp`・`board.cpp`・`engine.hpp`・`analysis.cpp` の `switches`（規約の旗。`tsume` と `pawn_mate` の 2 つ）と、`transposition.hpp`・`engine.hpp`・`analysis.cpp`・`split.cpp` の表のメモリ（`Blocks`）。`idle.hpp`・`idle.cpp`（関与しない駒）は新しいファイルで、エンジンだけに依り、旗や JSON の窓口には依らない。
 `pawn_route.hpp`・`pawn_route.cpp`（打歩詰の打開）と `check_depth.hpp`・`check_depth.cpp`（王手が続く回数）も同じ。USI のエンジン `toki` には、打開を知らせる `PAWN_ROUTE_MODE`（既定 false）を足した（例: `info string 打歩詰の打開　1手目 ▲３一飛成 なら3手目 ▲１三歩打 が打歩詰`）。
-旗が全部切れているとき（`rulef` が `none`・`toki`）の答えとノード数は、旗を入れる前と同じ。
+`tsume` でないときの答えとノード数、USI のエンジン `toki` の答えとノード数は、旗を入れる前と同じ。
 
 ## 使い方
 
 ```
-toki-batch hash=256 nodes=20000000 rulef=none in=q.jsonl out=a.jsonl
+toki-batch hash=256 nodes=20000000 in=q.jsonl out=a.jsonl
 ```
 
-引数は `hash`（MB、1〜2048、既定 256）、`nodes`（既定 0 = 無制限）、`rulef`、`in`、`out`、`threads=1`。知らない引数は標準エラーに書いて終了コード 2。
+引数は `hash`（MB、1〜2048、既定 256）、`nodes`（既定 0 = 無制限）、`in`、`out`。知らない引数は標準エラーに書いて終了コード 2。
 KH の呼び方 `EXE "tsume-batch hash=…" , quit` でも動くので、判定ドライバの `engine.py` は実行ファイルを替えるだけでよい。
 1 行 1 問、答えは問いの順に 1 行ずつ。空行は飛ばし、`end` か入力の終わりで終わる。
 
@@ -31,29 +31,27 @@ KH の呼び方 `EXE "tsume-batch hash=…" , quit` でも動くので、判定�
 | `maxlen` | この手数以内に詰むか。手数は根からで、`multipv` では王手も数える |
 | `post` | `None`（既定）か `MinLength`（最短まで） |
 | `multipv` | `"all"` だけ。根の王手を USI のバイト順に 1 手ずつ、それぞれ 1 問として解く |
-| `rulef` | `"none"`（`0` も同じ。応手を全部数える。KH の `rulef=0`）か `"toki"`（上流の標準の規約） |
-| `rulef: "tsume"` | TSUME の規約 F（0.21.0）。Toki の無駄合との違いは、移動合がいつも有効なことと、手数だけを比べて駒余りを見ないこと |
-| `shortRecapture` | `toki` と `tsume`。玉がすぐ取り返す短い変化の例外を使うか（既定は `toki` で true、`tsume` で false）。ほかに `movingBlocks`（移動合も無駄合になり得るか）と `surplusTies`（同じ手数なら駒余りを比べるか）。どちらも既定は `toki` で true、`tsume` で false。`tsume` で例外を使うと `graph` は断る。`recaptures` は例外が効いた回数で、1 問の全部の探索の合計 |
+| `rulef` | `"none"`（既定。`0` も同じ。応手を全部数える。KH の `rulef=0`）か `"tsume"`（TSUME の規約 F、0.21.0）。上流の標準の規約との違いは 3 つ: 移動合はいつも有効、手数だけを比べて駒余りを見ない、玉がすぐ取り返す短い変化の例外を使わない |
 | `replies` | 玉方の根で、無駄合 `futile` と最長の有効な応手 `longest` を返す（`post=MinLength`、`multipv` なし） |
 | `region` | 攻方の根で、主線 `line`、最終手の局面の詰む手の全部とその後の攻方の持駒 `finalMates`、主線の周りの局面 `region` を返す（`post=MinLength`、`multipv` なし） |
 | `listMoves` | `rootMoves` に合法手（攻方は王手）の一覧 |
 | `keepTable` | 前の問いの表を使う。`none` が続き、`ufz` が同じで、図の駒の総数（盤と両方の持駒、成駒は戻して数える）も同じときだけ効く。`tableKept` に実際に使ったかを返す（最後に通常の探索をした問いの表。`checkDepth` と、入力の誤りで断った問いは表を変えない） |
 | `graph` | `tsume` で、攻方の根の解の木 `solution` を返す（`post=MinLength`、`multipv` なし）。下を参照 |
+| `escapes` | `graph` の木に、正しくない王手から逃げ切る応手 `solution.escapes` を足す（既定は false。`ufz=allow` とは使えない）。下を参照 |
 | `yozume` | `tsume` で、余詰（正しくない王手のうち詰む手）の一覧を返す（`post=MinLength`、`multipv` なし）。下を参照 |
 | `hasYozume` | `tsume` で、余詰があるかだけを `yes` / `no` / `open` で返す（同上） |
 | `inert` | `tsume` で、詰みに関与しない盤上の駒 `inert` を返す（同上） |
 | `ufzRoute` | `tsume` で、打歩詰の打開の順を返す（同上） |
 | `screen` | `tsume` で、傷を安い順（駒余り、余詰、関与しない駒）に調べ、最初の 1 つ `flaw` で止める（同上） |
 | `checkDepth` | 詰みではなく、王手が最大何回続くかを調べる。値は手数の上限（1〜99）。ほかの種類の問いとは一緒に使えない |
-| `checkLine` | `checkDepth` と一緒に、いちばん長く続く王手の手順 `nomateLine` も返す |
 | `firstFlaw` | 例外で許されない傷が 1 つ決まったら、残りの `hasYozume`・`yozume`・`ufzRoute`・`inert` を調べない。調べなかった物は欄が無く、`hasYozumeReason` などが `"flawed"` になる |
 | `ufz` | `"forbid"`（既定、または false）か `"allow"`（または true）。`allow` は打歩詰で詰ませる手も合法とする（双方。攻方の玉がある図では、玉方の打歩詰も合法になる。下の「攻方の玉がある図」）。答えにも `"ufz":"allow"` が付く |
 
-ほかの欄や値（`rulef` の 1・2、`pv` など）は `error`。黙って無視することはない。
+ほかの欄や値（`rulef` の 1・2、`pv`、前の版の `rulef: "toki"`・`shortRecapture`・`movingBlocks`・`surplusTies`・`regionMax`・`checkLine` など）は `error`。黙って無視することはない。
 
 答えの欄は KH と同じ（`verdict`、`state`、`nodes`、`rootOr`、`rootSfen`、`mateLen`、`mateLenMinimal`、`pv`、`pvComplete`、`mates` / `refuted` / `notWithin` / `unknown` / `errors` …）。足した欄は次のとおり。
 
-- `engine`、`engineId`（commit）、`ruleF`（当てた規約）: 必ず付く。`toki` と `tsume` では、当てた `shortRecapture`・`movingBlocks`・`surplusTies` も付く。
+- `engine`、`engineId`（commit）、`ruleF`（当てた規約）: 必ず付く。
 - `reason`: `unknown` の理由。`nodes`、`depth`（4,096 手）、`memory`、`proof size`、`proof memory`。
 - `lineReason`: 詰みは証明できたが、手順か最短の手数が出せなかった理由。このとき `mateLenMinimal` は false。`pvComplete` も false なら `mateLen` は無い。
 
@@ -116,7 +114,7 @@ const answer = JSON.parse(toki.ccall('tsume_ask', 'string', ['string', 'number']
 | `hand` | 詰んだ局面だけ。攻方の持駒（無ければ `-`） |
 | `futile` | `replies` も付けたとき、玉方の局面の無駄合 |
 
-主線は、自分と `clean` が同じ子のうち、USI の順で最小の手（末尾の `+` を外して比べ、同じなら成りが先）をたどる。出せないときは `regionReason` に理由が付く。局面の数の上限は `regionMax`（既定 20 万、100 万まで）で、越えると理由は `wide region`。手数は、主線が出せなくても返る。
+主線は、自分と `clean` が同じ子のうち、USI の順で最小の手（末尾の `+` を外して比べ、同じなら成りが先）をたどる。出せないときは `regionReason` に理由が付く。局面の数の上限は 100 万（WebAssembly では 20 万）で、越えると理由は `wide region`。手数は、主線が出せなくても返る。
 
 ## 解の木（`graph`）
 
@@ -129,6 +127,25 @@ const answer = JSON.parse(toki.ccall('tsume_ask', 'string', ['string', 'number']
 - 予算は `nodes` で、詰みの探索・手順とは別に、木にも同じ数を使える。`graphNodes` が使った数、`graphSize` が木の局面の数。
 - `line` は主線。`region` も付けたときは、2 つの主線が同じことを確かめる。
 - 出せないときは `graphError`: `budget`、`nodeCap`（20 万局面）、`noMate`、`noLength`、`defenceRoot`、`mainLineMismatch`、`whiteAttacks`（後手が攻める図は未対応）。
+
+木の `refutation` は「残りの手数以内には詰まない」応手なので、応じた後にもっと長い手数で詰むことがある。手数の上限なしの答えは次の `escapes`。
+
+### 逃げ切る応手（`escapes`）
+
+木に入っている攻方の局面ごとに、正しい手（`next` のある手）でない王手の全部について、手数の上限なしでどうなるかを答える。`solution` のほかの欄、ほかの答え、`nodes`・`graphNodes` は、付けても付けなくても同じ。この欄が無い木は、調べていない木。
+
+`"escapes": {"version": 1, "complete", "escape", "mate", "mateLengthOpen", "open", "yozume", "finalDetour", "nodes": {"n0": {"9c6f+": {…}}}}`
+
+| `result` | 意味 | 一緒に付く欄 |
+| --- | --- | --- |
+| `escape` | 逃げ切る応手がある | `reply`: 応じた後、どの手数でも詰まないと証明した応手。`checks`: その後に攻方が指せる王手の数 |
+| `mate` | どう応じても、いつかは詰む | `reply` と `distance`: いちばん長く粘る応手と、王手から詰みまでの最短手数（規約 F）。手数が決まらなければ `distance` の代わりに `distanceOver`（詰むまでにこれより多くの手がかかる）と `reason` が付き、`reply` は木の `refutation` と同じ。`main`: 主線の範囲の局面か |
+| `open` | 予算の中で決まらない | `reason` |
+
+- 数の欄は `result` ごとの個数。`complete` は、`open` が 1 つも無いか（手数だけが決まらない物は `mateLengthOpen` に数え、`complete` には響かない）。`yozume` は、主線の範囲の残り 3 手以上の局面にある `mate` の数で、規約 B の余詰に当たる。余詰の無い図なら 0。`finalDetour` は、主線の範囲の残り 1 手の局面（1 手詰の根も）にある `mate` の数（最終手の遠回り: 1 手では詰まないが、いつかは詰む王手）。規約違反ではなく、作品のままのキズで、どの王手かは `main` と節の残り手数 1 から分かる。範囲の外では、`mate` は正しくありうる。
+- 応手の選び方: 盤上の手（移動合を含む）、玉に近い升への合駒の順。同じなら、応じた後の王手が少ない手、USI の順。証明できた物のうちで選ぶので、予算を変えると別の応手になることがある。前の順の手が決まらないまま、後の順の手が選ばれることもある（盤上の手どうし、同じ距離の合駒どうしでは、先に証明できた手で止める）。
+- 盤上の手を先にするのは、ほかに逃げ道があるのに、取られるだけの合駒を見せないため。応じた後が不詰なら、その合駒は規約 F の無駄合ではない（取った駒を玉方に返しても、攻方は強くならない）。
+- 予算は 1 つの問いごとに `nodes` で、100 万を越えない。まず応手ごとに 1,000 ノード、だめなら王手の後の局面を 1 問、詰まないと分かれば応手ごとに増やしながら探す（その 1 問も決まらなければ、応手ごとに予算の 30 分の 1 まで）。もっと調べたいときは、応じた後の局面を `rulef=none` で直に聞く。メモリが足りなければ、残りの王手は全部 `open` になる。`escapeNodes`（ノード数）・`escapeQuestions`（問いの数）・`escapePositions`（調べた局面の数）が答えに付く。同じ局面は 1 度だけ調べ、表は問いから問いへ引き継ぐ。同じ問いで `yozume`・`hasYozume`・`inert` も聞いたときは、その証明の表も使う（ノード数と、決まらない物が変わり得る）。
 
 ## 余詰の一覧（`yozume`）
 
@@ -186,8 +203,6 @@ const answer = JSON.parse(toki.ccall('tsume_ask', 'string', ['string', 'number']
 攻方がなるべく長く王手を続け、玉方がなるべく早く止めるとき、王手が何回続くか。王手も応手も合法手の全部（無駄合も数える）。詰みは無限大。同じ手順の中の前の局面（最初の局面も）に戻る手は数えず、そこで終わる。`rulef` と `post` は効かず、`ufz` は効く。詰みの探索も表も使わない。
 
 - `checks`（回数）、`checkPly`（2×回数 − 1、0 回なら 0）、`exact`（もう 1 回は続かないと証明した）、`capped`（上限に届いた）、`budgetOut`（予算切れ。`checks` は下限）、`mate`（上限の中に詰みがあるか。決まらないうちに予算が切れたら null）、`nodes`（指した手の数）、`table`（憶えた局面の数）。
-- `checkLine`: `exact` のとき、手順 `line`（王手と応手の組が `checks` 個）を返す。残り d 回の局面では、どの応手でも d−1 回以上続く王手を、打つ手、USI の順に試し、そのあとちょうど d−1 回になる不詰の応手を、前の局面に戻らない手、玉の手、USI の順に選ぶ。行き止まりなら戻る。最後の応手が前の局面に戻るときは `end` が `repetition`。
-- 手順は、各局面の値をその局面から数え直して選ぶ。前の局面への戻りのせいで、そのような手順が無い図もある。そのときと、予算（1 つの問いにつき `nodes`、局面は 400 まで）が切れたときは `nomateLine` が null で、`nomateLineReason` が付く（手順が無いときは `no line`、予算切れは `nodes`）。
 - 憶える局面は約 420 万まで。それを越えると、遅くなるだけで答えは変わらない。
 
 ## 決定性
@@ -221,7 +236,6 @@ const answer = JSON.parse(toki.ccall('tsume_ask', 'string', ['string', 'number']
 - `python tests/tsume/test_batch.py EXE JOBS FIGURES.jsonl [NODES]`: 同じ性質（反転、逆順、`maxlen`、小さい予算、`multipv` と単独の問い、`keepTable`）を多くの図で。
 - `python tests/tsume/brute.py EXE [COUNT [SEED [JOBS]]]`: 駒の少ない無作為の図で、手の生成から自前の全幅探索（5 手まで）と比べる。詰むか、最短の手数、`maxlen`、`ufz`、`hasYozume` の `no`、玉方の持駒だけが違う図の `keepTable`。打歩詰の禁止で答えが変わる図も、20 分の 1 ほど混ぜる。200 図で 2 分ほど。
 - `python tests/tsume/compare_kh.py TOKI KH FIGURES.jsonl OUTDIR [JOBS [NODES]]`: KH との突き合わせ。
-- `python tests/tsume/speed.py usi|batch FIGURES.jsonl ROUNDS NAME=EXE NAME=EXE …`: 足した旗を使わないとき、答えとノード数が前の版と同じで、遅くなっていないかの測定。旗を足すたびに流す。
 - `node tests/tsume/test_wasm.mjs build/wasm/toki.js EXE`: WebAssembly 版と `toki-batch` の答えとノード数が同じか。
 - `faults.exe [ROUNDS]`（`build-win.sh` が作る。CMake では `toki-faults`）: 表に反対の証明を入れる、探索の途中で矛盾・メモリ不足・予算切れを起こす、の 3 つで、矛盾が必ず `error` になり、そのほかで誤った確定の答えが出ず、次の問いがいつもの答えになるか。
 - 上流の `tests/usi.py` は、オプションの数（`PAWN_ROUTE_MODE` を足して 8）だけを変えた。

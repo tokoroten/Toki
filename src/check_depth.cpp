@@ -1,7 +1,6 @@
 #include "check_depth.hpp"
 #include "transposition.hpp"
 #include <algorithm>
-#include <tuple>
 
 namespace tsume {
 using search::position_key;
@@ -139,85 +138,5 @@ CheckDepth::Result CheckDepth::solve(const Board& root, int cap, std::uint64_t n
     }
     r.nodes = used;
     return r;
-}
-
-bool CheckDepth::go(const Board& b, int depth, std::vector<Place>& seen) {
-    if (!depth) return true;
-    constexpr int MaxSteps = 400;
-    if (++steps>MaxSteps) throw OutOfNodes{};
-    auto repeats = [&](const Place& p) { return std::find(seen.begin(),seen.end(),p)!=seen.end(); };
-    MoveList moves;
-    b.generate(Attack,moves);
-    std::vector<std::tuple<bool,std::string,Move>> checks;
-    for (Move m : moves) checks.emplace_back(!m.is_drop(),(*name)(m),m);
-    auto by_name = [](const auto& x, const auto& y) { return std::tie(std::get<0>(x),std::get<1>(x))<std::tie(std::get<0>(y),std::get<1>(y)); };
-    std::sort(checks.begin(),checks.end(),by_name);
-    for (const auto& [board_move,text,check] : checks) {
-        Board after = b;
-        after.play(Attack,check);
-        const Place there = place(after,Defend);
-        if (repeats(there)) continue;
-        after.generate(Defend,moves);
-        struct Option { bool repeats, other; std::string name; Move move; Board board; int left; };
-        std::vector<Option> replies;
-        for (Move m : moves) {
-            Board next = after;
-            next.play(Defend,m);
-            replies.push_back({repeats(place(next,Attack)),m.before!=King,(*name)(m),m,next,0});
-        }
-        std::sort(replies.begin(),replies.end(),[](const Option& x, const Option& y) {
-            return std::tie(x.repeats,x.other,x.name)<std::tie(y.repeats,y.other,y.name);
-        });
-        bool holds = !replies.empty();
-        for (auto& r : replies) {
-            if (r.repeats) r.left = 0;
-            else {
-                const auto a = solve(r.board,depth,allowance);
-                best.nodes += a.nodes;
-                if (a.stopped && !a.capped) throw OutOfNodes{};
-                r.left = a.checks;
-            }
-            if (r.left<depth-1) { holds = false; break; }
-        }
-        if (!holds) continue;
-        for (const auto& r : replies) {
-            if (r.left!=depth-1) continue;
-            if (!r.repeats) {
-                const auto safe = (*no_mate)(r.board);
-                if (!safe) throw OutOfNodes{};
-                if (!*safe) continue;
-            }
-            best.moves.push_back(check);
-            best.moves.push_back(r.move);
-            if (r.repeats) {
-                best.repeats = true;
-                return true;
-            }
-            seen.push_back(there);
-            seen.push_back(place(r.board,Attack));
-            if (go(r.board,depth-1,seen)) return true;
-            seen.resize(seen.size()-2);
-            best.moves.resize(best.moves.size()-2);
-            ++best.back;
-        }
-    }
-    return false;
-}
-
-std::optional<CheckDepth::Line> CheckDepth::line(const Board& root, int depth, std::uint64_t nodes,
-                                                 const Name& names, const NoMate& mates) {
-    best = {};
-    name = &names;
-    no_mate = &mates;
-    allowance = nodes;
-    steps = 0;
-    stopped = false;
-    std::vector<Place> seen{place(root,Attack)};
-    try {
-        if (go(root,depth,seen)) return best;
-    } catch (OutOfNodes) {
-        stopped = true;
-    }
-    return std::nullopt;
 }
 }  // namespace tsume
