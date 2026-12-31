@@ -45,7 +45,10 @@ struct Region {
         std::vector<Edge> edges;  // correct checks, or longest replies
         std::vector<Move> futile; // futile interpositions, with Ask::replies
     };
-    static inline std::size_t widest = Widest; // tests make it smaller
+    // All of it together, the text of the answer included, by a count of what
+    // it holds and not by asking the system: the same answer everywhere.
+    static constexpr std::size_t MaxBytes = std::size_t(512)<<20;
+    static inline std::size_t widest = Widest, largest = MaxBytes; // tests make them smaller
     bool known = false;
     std::vector<Node> nodes;      // the root is the first
     std::vector<Move> line;
@@ -117,6 +120,8 @@ struct Route {
 // still allowed, so that its reply may lose later.
 struct Escapes {
     static constexpr std::uint64_t MaxNodes = 1'000'000; // of each question, if Ask::nodes allows more
+    static constexpr std::uint64_t MaxTotal = 20'000'000; // of all of them. The reason for what is then left open is "total"
+    static inline std::uint64_t most = MaxTotal;         // tests make it smaller
     enum State {
         Open,   // not decided
         Escape, // after the reply there is no mate at any length
@@ -131,6 +136,7 @@ struct Escapes {
         std::string reason;    // Open, or the length of a Mate: why
     };
     bool asked = false, visited = false; // every wrong check was looked at
+    bool failed = false;                 // not even the memory for a list of them
     std::map<std::pair<int,int>,Answer> answers; // by node and edge of the tree
     std::uint64_t searched = 0;
     int questions = 0, positions = 0;

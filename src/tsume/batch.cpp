@@ -368,7 +368,7 @@ string escapes_text(const Tree& t, const Escapes& s) {
 // The `solution` object of TSUME's catalogue: the tree as the game needs it
 // (without futile replies, nor longest replies outside the main region) and
 // the counts over the whole tree.
-string solution_text(const Tree& t, const Escapes& escapes) {
+string solution_text(const Tree& t, const string& escapes) {
     const auto& root = t.nodes[0];
     string nodes;
     for (int id : t.stored_nodes()) {
@@ -432,10 +432,14 @@ string solution_text(const Tree& t, const Escapes& escapes) {
            ",\"inertPieceCount\":0"+field("numberOfDrops",drops)+",\"numberOfSacrifices\":0"+field("numberOfPromotions",promotions)+
            field("kingMoveCount",king)+field("attackerPieceCount",count(root.board.side[Attack]))+field("boardPieceCount",count(root.board.occupied))+
            field("visualDensityNearKing",near)+field("edgeDistance",edge)+field("transpositionCount",t.shared)+"}"+
-           (escapes.asked ? ",\"escapes\":"+escapes_text(t,escapes) : "")+"}";
+           (escapes.empty() ? "" : ",\"escapes\":"+escapes)+"}";
 }
 
 string single(Session& session, const Question& q, const Root& root) {
+    // After a reply which checks that king the attacker is in check himself. A
+    // question about that position alone would take him for the defender.
+    if (q.ask.escapes && root.board.king[Attack]!=None)
+        throw Refused("escapes needs a diagram without a king of the attacker's");
     // What an idle man would give to the defender, and whether it matters, takes the whole set.
     if (q.ask.idle) if (const int n = missing(root.board))
         throw Refused("inert and screen need every man in the diagram: "+to_string(n)+" missing, mostly from the defender's hand");
@@ -597,12 +601,19 @@ string single(Session& session, const Question& q, const Root& root) {
             t.reason=="nodes" ? "budget" : t.reason=="node cap" ? "nodeCap" : !t.reason.empty() ? t.reason :
             r.region.known && r.region.line!=t.line ? "mainLineMismatch" : "";
         s += ",\"graphNodes\":"+to_string(t.searched);
+        string escapes;
+        bool failed = r.escapes.failed;
+        // The tree stands without them.
+        if (r.escapes.asked && !failed) try {
+            escapes = escapes_text(t,r.escapes);
+        } catch (const std::bad_alloc&) { failed = true; }
+        if (failed) s += ",\"escapesError\":\"memory\"";
         if (r.escapes.asked) s += ",\"escapeNodes\":"+to_string(r.escapes.searched)+",\"escapeQuestions\":"+to_string(r.escapes.questions)+
                                   ",\"escapePositions\":"+to_string(r.escapes.positions);
         if (!why.empty()) s += ",\"graphError\":"+json::quote(why);
         else {
             if (!r.region.known) s += ",\"line\":"+array(t.line,[&](Move m) { return json::quote(m.usi()); });
-            s += ",\"graphSize\":"+to_string(t.nodes.size())+",\"solution\":"+solution_text(t,r.escapes);
+            s += ",\"graphSize\":"+to_string(t.nodes.size())+",\"solution\":"+solution_text(t,escapes);
         }
     }
     s += why(r);

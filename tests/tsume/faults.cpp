@@ -20,6 +20,18 @@
 #include "../../src/pawn_route.hpp"
 #include "../../src/tsume/session.hpp"
 #undef private
+#include <cstdlib>
+#include <new>
+
+// From the given request on there is no memory left.
+long long memory_in = -1;
+void* operator new(std::size_t n) {
+    if (memory_in>=0 && memory_in--==0) { memory_in = 0; throw std::bad_alloc(); }
+    if (void* p = std::malloc(n ? n : 1)) return p;
+    throw std::bad_alloc();
+}
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 
 namespace tsume {
 extern long long fault_in;
@@ -98,6 +110,21 @@ std::string text(const Reply& r) {
     return s;
 }
 // Does r claim anything that the whole search denies?
+// Every wrong check of the tree has its answer, and what the tree calls a mate is one.
+bool every_check(const Reply& r) {
+    std::size_t n = 0;
+    for (int id : r.tree.stored_nodes()) {
+        const auto& at = r.tree.nodes[id];
+        for (int i=0; at.turn==Attack && i<int(at.edges.size()); ++i) {
+            if (at.edges[i].next>=0) continue;
+            const auto it = r.escapes.answers.find({id,i});
+            if (it==r.escapes.answers.end() || (at.edges[i].mate && it->second.state!=Escapes::Mate)) return false;
+            ++n;
+        }
+    }
+    return n==r.escapes.answers.size();
+}
+
 bool compatible(const Reply& r, const Reply& whole) {
     if (r.verdict==Reply::Error) return false;
     if (r.verdict!=Reply::Unknown && r.verdict!=whole.verdict) return false;
@@ -106,8 +133,10 @@ bool compatible(const Reply& r, const Reply& whole) {
     if ((r.idle.men & ~whole.idle.men) || (r.idle.complete && r.idle.men!=whole.idle.men)) return false;
     for (const auto& [at,x] : r.escapes.answers) {
         const auto it = whole.escapes.answers.find(at);
+        if (r.escapes.visited==false && x.state==Escapes::Open && x.reason.empty()) return false;
         if (it!=whole.escapes.answers.end() && x.state!=Escapes::Open && it->second.state!=Escapes::Open && x.state!=it->second.state) return false;
     }
+    if (r.escapes.asked && !r.escapes.failed && !every_check(r)) return false;
     return !r.route.complete || r.route.length==whole.route.length;
 }
 }  // namespace
@@ -168,6 +197,58 @@ int main(int argc, char** argv) {
         const Reply r = Session(16).ask(Board::parse(figures[2]),Attack,ask);
         Region::widest = Region::Widest;
         check(r.minimal && !r.region.known && r.region.reason=="wide region" && !r.any.asked,"a wide region");
+    }
+    {
+        Ask ask;
+        ask.rule = RuleF::Tsume;
+        ask.shortest = ask.region = true;
+        Region::largest = 4000;
+        const Reply r = Session(16).ask(Board::parse(figures[2]),Attack,ask);
+        Region::largest = Region::MaxBytes;
+        check(r.minimal && !r.region.known && r.region.reason=="wide region","a large region");
+    }
+    // No memory from any moment of the search for escapes on: what was there before it stands.
+    for (const char* f : figures) {
+        const Board b = Board::parse(f);
+        Ask ask;
+        ask.rule = RuleF::Tsume;
+        ask.shortest = ask.tree = true;
+        ask.nodes = 20'000;
+        auto count = [&](bool escapes) {
+            ask.escapes = escapes;
+            Session s(16);
+            memory_in = 1LL<<60;
+            Reply r = s.ask(b,Attack,ask);
+            const long long used = (1LL<<60)-memory_in;
+            memory_in = -1;
+            return std::pair(std::move(r),used);
+        };
+        const auto [plain,first] = count(false);
+        const auto [whole,last] = count(true);
+        if (!whole.escapes.asked) continue;
+        check(whole.escapes.visited && every_check(whole),"the escapes");
+        for (int i=0; i<2*rounds; ++i) {
+            // The first ones, where the list of answers is made, and then all over.
+            const long long at = i<rounds ? first+i*3 : first+(last-first)*(i-rounds)/rounds;
+            Session s(16);
+            memory_in = at;
+            const Reply r = s.ask(b,Attack,ask);
+            const bool hit = memory_in==0;
+            memory_in = -1;
+            hits += hit;
+            const std::string where = std::string(f)+" without memory from "+std::to_string(at)+" of "+std::to_string(last);
+            check(r.verdict==plain.verdict && r.minimal && r.tree.known && r.nodes==plain.nodes && r.tree.nodes.size()==plain.tree.nodes.size(),
+                  "the answer before the escapes was lost: "+where);
+            check(compatible(r,whole) && (!hit || !r.escapes.visited || at+1>=last),"the escapes: "+where);
+        }
+        // An allowance for the whole figure.
+        for (std::uint64_t most : {std::uint64_t(1),std::uint64_t(500),whole.escapes.searched/2}) {
+            Escapes::most = most;
+            const Reply r = Session(16).ask(b,Attack,ask);
+            Escapes::most = Escapes::MaxTotal;
+            check(r.escapes.visited && compatible(r,whole) && r.escapes.searched<=most+most/2+200,"the allowance for all: "+std::string(f)+" "+
+                  std::to_string(most)+" "+std::to_string(r.escapes.searched));
+        }
     }
     // The search for a line which ends in the pawn drop is cut short.
     {

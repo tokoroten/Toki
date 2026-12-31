@@ -264,10 +264,14 @@ void Session::walk_region(const Board& pos, const Ask& ask, Reply& reply) {
     e.budget.limits.nodes = ask.nodes ? e.budget.stats.nodes+ask.nodes : 0;
     r.reason = attempt([&] {
         std::map<std::tuple<Key,Key,Hand,int>,int> known;
+        std::size_t bytes = 0;
+        // Beside the position itself its place in the map, and its line in the answer.
+        constexpr std::size_t Each = sizeof(Region::Node)+sizeof(*known.begin())+4*sizeof(void*)+160, Edge = sizeof(Region::Edge)+16;
         auto enter = [&](const Board& b, Side turn, int plies, int value) {
             auto [it,fresh] = known.try_emplace({position_key(b.key,turn),second_key(b),b.hand[Attack],plies},int(r.nodes.size()));
             if (fresh) {
-                if (r.nodes.size()>=Region::widest) throw Stop{"wide region"};
+                bytes += Each;
+                if (r.nodes.size()>=Region::widest || bytes>Region::largest) throw Stop{"wide region"};
                 r.nodes.push_back({b,turn,plies,value,false,false,false,{},{}});
             }
             return it->second;
@@ -282,13 +286,17 @@ void Session::walk_region(const Board& pos, const Ask& ask, Reply& reply) {
                 child.play(turn,m);
                 const int to = enter(child,other(turn),plies-1,value-2);
                 r.nodes[i].edges.push_back({m,to});
+                bytes += Edge;
             }
             if (plies && r.nodes[i].edges.empty()) throw Stop{"no principal move"};
             if (ask.replies && turn==Defend) {
                 MoveList moves;
                 b.generate(Defend,moves);
                 for (Move m : moves)
-                    if (e.useless(r.nodes[i].board,m,value)) r.nodes[i].futile.push_back(m);
+                    if (e.useless(r.nodes[i].board,m,value)) {
+                        r.nodes[i].futile.push_back(m);
+                        bytes += Edge;
+                    }
             }
         }
         std::vector<int> order(r.nodes.size());

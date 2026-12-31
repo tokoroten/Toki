@@ -751,6 +751,7 @@ def inputs():
         q(checkDepth=0): 'bad checkDepth', q(checkDepth=9, multipv='all'): 'of its own',
         q(checkDepth=9, moves=['G*1b']): 'attacker to move', q(screen=True): 'screen', q(nodes=2**63): 'bad nodes',
         q(sfen='8k/9/7G1/9/9/9/9/9/9 b G 2147483647'): 'move number', q(graph=True): 'graph needs', q(escapes=True): 'escapes needs graph',
+        q(sfen='7bk/9/6G2/7N1/5K3/9/9/9/9 b RG 1', rulef='tsume', post='MinLength', graph=True, escapes=True): 'without a king',
         q(rulef='tsume', post='MinLength', graph=True, escapes=True, ufz='allow'): 'without ufz',
         q(nodes=10**12 + 1): 'bad nodes',
         q(pv='canonical'): 'unknown field', q(multipv=2): 'not supported', q(post='UpperBound'): 'not supported',
